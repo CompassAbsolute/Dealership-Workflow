@@ -20,7 +20,7 @@
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [-40, 520],
-      "parameters": { "content": "## 3. After the visit or call\nOne message by email or WhatsApp: feedback link and inventory link. Only with consent.", "width": 1380, "height": 360 }
+      "parameters": { "content": "## 3. After the visit or call\nEmail or WhatsApp: feedback link and inventory link, 3 hours after. One reminder 3 days later if they have not answered. Only with consent.", "width": 1600, "height": 360 }
     },
     {
       "name": "Note: Feedback",
@@ -28,6 +28,27 @@
       "typeVersion": 1,
       "position": [-40, 920],
       "parameters": { "content": "## 4. Client feedback\nDid they find what they were looking for?", "width": 700, "height": 220 }
+    },
+    {
+      "name": "Note: Reminder",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 1180],
+      "parameters": { "content": "## 5. Visit reminder\nThe day before a confirmed visit, the client gets an email with the time. Fewer no-shows.", "width": 1160, "height": 220 }
+    },
+    {
+      "name": "Note: Nudge",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 1440],
+      "parameters": { "content": "## 6. Uncalled leads\nAny booking or enquiry nobody has called after 2 hours goes to sales in one email. Leads go cold fast.", "width": 1160, "height": 220 }
+    },
+    {
+      "name": "Note: Report",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 1700],
+      "parameters": { "content": "## 7. Weekly report\nMonday 8am: leads, calls, visits, visits saved by phone, and what clients said.", "width": 940, "height": 220 }
     },
     {
       "name": "Website form",
@@ -177,7 +198,7 @@
         "tableId": "bookings",
         "returnAll": true,
         "filterType": "string",
-        "filterString": "=status=in.(confirmed,resolved_by_phone)&consent=is.true&followed_up_at=is.null&appointment_at=lt.{{ $now.minus({ hours: 3 }).toUTC().toISO() }}"
+        "filterString": "=status=in.(confirmed,resolved_by_phone)&consent=is.true&found=is.null&second_followup_at=is.null&appointment_at=lt.{{ $now.minus({ hours: 3 }).toUTC().toISO() }}"
       }
     },
     {
@@ -186,7 +207,7 @@
       "typeVersion": 2,
       "position": [440, 680],
       "parameters": {
-        "jsCode": "const FEEDBACK_FORM = 'https://YOUR-N8N-DOMAIN/form/feedback';\nconst INVENTORY = 'https://supamotors.example/inventory';\n\nreturn $input.all()\n  // repeats the query's filter, so a broken filter can never message the wrong people\n  .filter(({ json: b }) => b.consent && !b.followed_up_at && ['confirmed', 'resolved_by_phone'].includes(b.status) && Date.parse(b.appointment_at) < Date.now())\n  .map(({ json: b }) => {\n    const first = String(b.name).split(' ')[0];\n    const feedback = `${FEEDBACK_FORM}?id=${b.id}`;\n    return { json: {\n      id: b.id, contact_by: b.contact_by, email: b.email, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, feedback, inventory: INVENTORY,\n      text: `Hi ${first},\\n\\nThanks for choosing SupaMotors. Did you find what you were looking for? Tell us here, it takes 30 seconds:\\n${feedback}\\n\\nStill looking? See every car we have in stock:\\n${INVENTORY}`,\n    } };\n  });"
+        "jsCode": "const FEEDBACK_FORM = 'https://YOUR-N8N-DOMAIN/form/feedback';\nconst INVENTORY = 'https://supamotors.example/inventory';\nconst H = 3600000;\nconst now = Date.now();\n// 1: 3 hours after the visit or call. 2: one reminder 3 days after that, only if they have not answered.\nconst stageOf = (b) => {\n  if (!b.consent || b.found || b.second_followup_at || !['confirmed', 'resolved_by_phone'].includes(b.status)) return 0;\n  if (!b.followed_up_at) return Date.parse(b.appointment_at) < now - 3 * H ? 1 : 0;\n  return Date.parse(b.followed_up_at) < now - 72 * H ? 2 : 0;\n};\n\nreturn $input.all()\n  // repeats the query's filter, so a broken filter can never message the wrong people\n  .map(({ json: b }) => ({ b, stage: stageOf(b) }))\n  .filter(({ stage }) => stage)\n  .map(({ b, stage }) => {\n    const first = String(b.name).split(' ')[0];\n    const feedback = `${FEEDBACK_FORM}?id=${b.id}`;\n    const text = stage === 1\n      ? `Hi ${first},\\n\\nThanks for choosing SupaMotors. Did you find what you were looking for? Tell us here, it takes 30 seconds:\\n${feedback}\\n\\nStill looking? See every car we have in stock:\\n${INVENTORY}`\n      : `Hi ${first},\\n\\nA quick one from SupaMotors: did you find the car you were after? One tap tells us:\\n${feedback}\\n\\nWe get new stock every week:\\n${INVENTORY}\\n\\nThis is our last message about your visit.`;\n    return { json: {\n      id: b.id, stage, stamp: stage === 1 ? 'followed_up_at' : 'second_followup_at',\n      contact_by: b.contact_by, email: b.email, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, feedback, inventory: INVENTORY, text,\n      subject: stage === 1 ? 'Did you find what you were looking for?' : 'Still looking for the right car?',\n      template: stage === 1 ? 'visit_feedback|en' : 'visit_feedback_reminder|en',\n    } };\n  });"
       }
     },
     {
@@ -214,7 +235,7 @@
         "operation": "sendTemplate",
         "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
         "recipientPhoneNumber": "={{ $json.whatsapp }}",
-        "template": "visit_feedback|en",
+        "template": "={{ $json.template }}",
         "components": {
           "component": [{
             "type": "body",
@@ -236,26 +257,36 @@
       "parameters": {
         "fromEmail": "hello@supamotors.example",
         "toEmail": "={{ $json.email }}",
-        "subject": "Did you find what you were looking for?",
+        "subject": "={{ $json.subject }}",
         "emailFormat": "text",
         "text": "={{ $json.text }}",
         "options": { "appendAttribution": false }
       }
     },
     {
+      "name": "Stamp",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 680],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// first message sets followed_up_at, the reminder sets second_followup_at\nconst m = $('Write message').item.json;\nreturn { json: { id: m.id, [m.stamp]: $now.toUTC().toISO() } };"
+      }
+    },
+    {
       "name": "Mark followed up",
       "type": "n8n-nodes-base.supabase",
       "typeVersion": 1,
-      "position": [1100, 680],
+      "position": [1320, 680],
       "parameters": {
         "resource": "row",
         "operation": "update",
         "tableId": "bookings",
         "filterType": "manual",
         "matchType": "allFilters",
-        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $('Write message').item.json.id }}" }] },
-        "dataToSend": "defineBelow",
-        "fieldsUi": { "fieldValues": [{ "fieldId": "followed_up_at", "fieldValue": "={{ $now.toUTC().toISO() }}" }] }
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $json.id }}" }] },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "id"
       }
     },
     {
@@ -302,6 +333,159 @@
         "dataToSend": "autoMapInputData",
         "inputsToIgnore": "id"
       }
+    },
+    {
+      "name": "Visits in next 24h",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 1260],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "bookings",
+        "returnAll": true,
+        "filterType": "string",
+        "filterString": "=status=eq.confirmed&reminded_at=is.null&appointment_at=gt.{{ $now.toUTC().toISO() }}&appointment_at=lt.{{ $now.plus({ hours: 24 }).toUTC().toISO() }}"
+      }
+    },
+    {
+      "name": "Write reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 1260],
+      "parameters": {
+        "jsCode": "const DEALERSHIP_PHONE = '+64 9 000 0000';\nconst now = Date.now();\n\nreturn $input.all()\n  // repeats the query's filter: confirmed, not reminded, visit within the next 24 hours\n  .filter(({ json: b }) => b.status === 'confirmed' && !b.reminded_at && Date.parse(b.appointment_at) > now && Date.parse(b.appointment_at) < now + 24 * 3600000)\n  .map(({ json: b }) => {\n    const first = String(b.name).split(' ')[0];\n    // shown in the workflow's timezone, set in Workflow settings\n    const when = DateTime.fromISO(b.appointment_at).toFormat(\"cccc d LLLL 'at' h:mm a\");\n    return { json: {\n      id: b.id, email: b.email,\n      subject: `Your SupaMotors visit: ${when}`,\n      text: `Hi ${first},\\n\\nSee you ${when} at SupaMotors.${b.vehicle ? `\\nWe'll have the ${b.vehicle} ready for you.` : ''}\\n\\nCan't make it? Call us on ${DEALERSHIP_PHONE} and we'll find another time.`,\n    } };\n  });"
+      }
+    },
+    {
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [660, 1260],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "fromEmail": "hello@supamotors.example",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      }
+    },
+    {
+      "name": "Mark reminded",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [880, 1260],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $('Write reminder').item.json.id }}" }] },
+        "dataToSend": "defineBelow",
+        "fieldsUi": { "fieldValues": [{ "fieldId": "reminded_at", "fieldValue": "={{ $now.toUTC().toISO() }}" }] }
+      }
+    },
+    {
+      "name": "Not called after 2h",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 1520],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "bookings",
+        "returnAll": true,
+        "filterType": "string",
+        "filterString": "=status=eq.new&nudged_at=is.null&created_at=lt.{{ $now.minus({ hours: 2 }).toUTC().toISO() }}"
+      }
+    },
+    {
+      "name": "Write nudge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 1520],
+      "parameters": {
+        "jsCode": "const OUTCOME_FORM = 'https://YOUR-N8N-DOMAIN/form/call-outcome';\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\n// shortcut: runs around the clock, so a 2am lead is flagged at 4am; add an office-hours check if that is noise\nconst late = $input.all().map((i) => i.json)\n  .filter((b) => b.status === 'new' && !b.nudged_at && UUID.test(b.id) && Date.parse(b.created_at) < Date.now() - 2 * 3600000);\nif (!late.length) return [];\n\nconst hours = (b) => Math.floor((Date.now() - Date.parse(b.created_at)) / 3600000);\nconst lines = late.map((b) => `- ${b.name}, ${b.phone} (${b.type}${b.vehicle ? ', ' + b.vehicle : ''}), waiting ${hours(b)}h\\n  Record the call: ${OUTCOME_FORM}?id=${b.id}`);\nreturn [{ json: {\n  ids: late.map((b) => b.id).join(','),\n  subject: `Not called yet: ${late.length} client${late.length > 1 ? 's' : ''}`,\n  text: `These clients asked for help over 2 hours ago and nobody has recorded a call:\\n\\n${lines.join('\\n')}\\n\\nCall them now, while they are still deciding.`,\n} }];"
+      }
+    },
+    {
+      "name": "Email sales",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [660, 1520],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "fromEmail": "bookings@supamotors.example",
+        "toEmail": "sales@supamotors.example",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      }
+    },
+    {
+      "name": "Mark nudged",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [880, 1520],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "string",
+        "filterString": "=id=in.({{ $('Write nudge').item.json.ids }})",
+        "dataToSend": "defineBelow",
+        "fieldsUi": { "fieldValues": [{ "fieldId": "nudged_at", "fieldValue": "={{ $now.toUTC().toISO() }}" }] }
+      }
+    },
+    {
+      "name": "Monday 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 1780],
+      "parameters": { "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 8 }] } }
+    },
+    {
+      "name": "Last 7 days",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 1780],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "bookings",
+        "returnAll": true,
+        "filterType": "string",
+        "filterString": "=created_at=gt.{{ $now.minus({ days: 7 }).toUTC().toISO() }}"
+      }
+    },
+    {
+      "name": "Write report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 1780],
+      "parameters": {
+        "jsCode": "// leads created in the last 7 days, and where each one is now\nconst rows = $input.all().map((i) => i.json).filter((r) => r.id);\nconst n = (f) => rows.filter(f).length;\nconst pct = (a, b) => (b ? Math.round((100 * a) / b) + '%' : '-');\n\nconst leads = rows.length;\nconst bookings = n((r) => r.type === 'booking');\nconst called = n((r) => r.status !== 'new');\nconst visits = n((r) => r.status === 'confirmed');\nconst byPhone = n((r) => r.status === 'resolved_by_phone');\nconst cancelled = n((r) => r.status === 'cancelled');\nconst answered = n((r) => r.found);\nconst found = { yes: n((r) => r.found === 'yes'), partly: n((r) => r.found === 'partly'), no: n((r) => r.found === 'no') };\nconst comments = rows.filter((r) => r.feedback).map((r) => `- ${r.name} (${r.found}): ${r.feedback}`);\n\nconst text = [\n  'SupaMotors, last 7 days',\n  '',\n  `New leads: ${leads} (${bookings} bookings, ${leads - bookings} enquiries)`,\n  `Called: ${called} of ${leads} (${pct(called, leads)}). Still waiting: ${leads - called}`,\n  `Visits booked: ${visits}`,\n  `Sorted on the phone, no visit needed: ${byPhone}`,\n  `Cancelled or no answer: ${cancelled}`,\n  '',\n  `Feedback: ${answered} answered. Found what they wanted: ${found.yes} yes, ${found.partly} partly, ${found.no} no`,\n  ...(comments.length ? ['', 'What clients said:', ...comments] : []),\n].join('\\n');\n\nreturn [{ json: { subject: `SupaMotors week: ${leads} leads, ${visits} visits, ${byPhone} sorted by phone`, text } }];"
+      }
+    },
+    {
+      "name": "Email report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [660, 1780],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "fromEmail": "bookings@supamotors.example",
+        "toEmail": "manager@supamotors.example",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      }
     }
   ],
   "connections": {
@@ -313,16 +497,26 @@
     "Call outcome form": { "main": [[{ "node": "Check outcome", "type": "main", "index": 0 }]] },
     "Check outcome": { "main": [[{ "node": "Update booking", "type": "main", "index": 0 }]] },
     "Update booking": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
-    "Every hour": { "main": [[{ "node": "Due for follow-up", "type": "main", "index": 0 }]] },
+    "Every hour": { "main": [[{ "node": "Due for follow-up", "type": "main", "index": 0 }, { "node": "Visits in next 24h", "type": "main", "index": 0 }, { "node": "Not called after 2h", "type": "main", "index": 0 }]] },
     "Due for follow-up": { "main": [[{ "node": "Write message", "type": "main", "index": 0 }]] },
     "Write message": { "main": [[{ "node": "WhatsApp?", "type": "main", "index": 0 }]] },
     "WhatsApp?": { "main": [[{ "node": "Send WhatsApp", "type": "main", "index": 0 }], [{ "node": "Send email", "type": "main", "index": 0 }]] },
-    "Send WhatsApp": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }], []] },
-    "Send email": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }], []] },
+    "Send WhatsApp": { "main": [[{ "node": "Stamp", "type": "main", "index": 0 }], []] },
+    "Send email": { "main": [[{ "node": "Stamp", "type": "main", "index": 0 }], []] },
+    "Stamp": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }]] },
     "Mark followed up": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
     "Feedback form": { "main": [[{ "node": "Check feedback", "type": "main", "index": 0 }]] },
     "Check feedback": { "main": [[{ "node": "Save feedback", "type": "main", "index": 0 }]] },
-    "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] }
+    "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Visits in next 24h": { "main": [[{ "node": "Write reminder", "type": "main", "index": 0 }]] },
+    "Write reminder": { "main": [[{ "node": "Send reminder", "type": "main", "index": 0 }]] },
+    "Send reminder": { "main": [[{ "node": "Mark reminded", "type": "main", "index": 0 }], []] },
+    "Not called after 2h": { "main": [[{ "node": "Write nudge", "type": "main", "index": 0 }]] },
+    "Write nudge": { "main": [[{ "node": "Email sales", "type": "main", "index": 0 }]] },
+    "Email sales": { "main": [[{ "node": "Mark nudged", "type": "main", "index": 0 }], []] },
+    "Monday 8am": { "main": [[{ "node": "Last 7 days", "type": "main", "index": 0 }]] },
+    "Last 7 days": { "main": [[{ "node": "Write report", "type": "main", "index": 0 }]] },
+    "Write report": { "main": [[{ "node": "Email report", "type": "main", "index": 0 }]] }
   },
   "settings": { "executionOrder": "v1" }
 }

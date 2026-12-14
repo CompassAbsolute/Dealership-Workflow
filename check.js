@@ -10,7 +10,7 @@ for (const [from, { main }] of Object.entries(wf.connections)) {
 
 // Stand-in for n8n's Luxon DateTime: local time in, UTC out
 const DateTime = {
-  fromISO: (s) => { const d = new Date(s); return { isValid: !isNaN(d), toUTC: () => ({ toISO: () => d.toISOString() }) }; },
+  fromISO: (s) => { const d = new Date(s); return { isValid: !isNaN(d), toUTC: () => ({ toISO: () => d.toISOString() }), toFormat: () => d.toISOString() }; },
   now: () => ({ toUTC: () => ({ toISO: () => new Date().toISOString() }) }),
 };
 const run = (node, ...items) => {
@@ -53,10 +53,48 @@ assert.strictEqual(due({ consent: false }).length, 0);
 assert.strictEqual(due({ followed_up_at: ago(1) }).length, 0, 'never twice');
 assert.strictEqual(due({ appointment_at: new Date(Date.now() + 3600000).toISOString() }).length, 0, 'not before the visit');
 assert.strictEqual(due({ status: 'cancelled' }).length, 0);
+assert.deepStrictEqual([msg.stage, msg.stamp, msg.template], [1, 'followed_up_at', 'visit_feedback|en']);
+assert.strictEqual(due({ appointment_at: ago(1) }).length, 0, 'waits 3 hours');
+// second follow-up: 3 days after the first, only if they have not answered, and only once
+const [again] = due({ followed_up_at: ago(73) });
+assert.deepStrictEqual([again.stage, again.stamp, again.template], [2, 'second_followup_at', 'visit_feedback_reminder|en']);
+assert.match(again.text, /last message/);
+assert.strictEqual(due({ followed_up_at: ago(71) }).length, 0, 'not before 3 days');
+assert.strictEqual(due({ followed_up_at: ago(73), found: 'yes' }).length, 0, 'answered');
+assert.strictEqual(due({ followed_up_at: ago(73), second_followup_at: ago(1) }).length, 0, 'only one reminder');
 
 // 4. Feedback
 assert.deepStrictEqual(run('Check feedback', { id: ID, found: 'Partly', feedback: ' ok ' })[0], { id: ID, found: 'partly', feedback: 'ok' });
 assert.throws(() => run('Check feedback', { id: ID, found: 'Maybe' }), /answer/);
 assert.throws(() => run('Check feedback', { id: '', found: 'Yes' }), /not valid/);
+
+// 5. Visit reminder
+const soon = (h) => new Date(Date.now() + h * 3600000).toISOString();
+const remind = (o) => run('Write reminder', { id: ID, name: 'Ann Lee', email: 'ann@example.com', vehicle: '2022 Corolla', status: 'confirmed', appointment_at: soon(20), reminded_at: null, ...o });
+assert.match(remind()[0].text, /Hi Ann,[\s\S]*Corolla[\s\S]*Call us/);
+assert.strictEqual(remind({ appointment_at: soon(30) }).length, 0, 'too early');
+assert.strictEqual(remind({ appointment_at: ago(1) }).length, 0, 'visit passed');
+assert.strictEqual(remind({ reminded_at: ago(1) }).length, 0, 'once');
+assert.strictEqual(remind({ status: 'cancelled' }).length, 0);
+
+// 6. Uncalled leads: one digest email for all of them
+const lead = (o) => ({ id: ID, name: 'Ann Lee', phone: '+64211234567', type: 'booking', status: 'new', created_at: ago(3), nudged_at: null, ...o });
+const ID2 = ID.replace('3f2a', '4f2a');
+const [nudge] = run('Write nudge', lead(), lead({ id: ID2, name: 'Raj Patel' }), lead({ id: ID.replace('3f2a', '5f2a'), created_at: ago(1) }));
+assert.strictEqual(nudge.ids, `${ID},${ID2}`);
+assert.match(nudge.subject, /2 clients/);
+assert.match(nudge.text, /call-outcome\?id=/);
+assert.strictEqual(run('Write nudge', lead({ status: 'confirmed' })).length, 0);
+assert.strictEqual(run('Write nudge', lead({ id: '1),or=(x' })).length, 0, 'ids are UUIDs only');
+
+// 7. Weekly report
+const [rep] = run('Write report',
+  lead({ status: 'confirmed', found: 'yes', feedback: 'Great' }),
+  lead({ type: 'enquiry', status: 'resolved_by_phone' }),
+  lead({ status: 'new' }));
+assert.match(rep.subject, /3 leads, 1 visits, 1 sorted by phone/);
+assert.match(rep.text, /Called: 2 of 3 \(67%\)/);
+assert.match(rep.text, /Ann Lee \(yes\): Great/);
+assert.match(run('Write report', {})[0].text, /New leads: 0/, 'empty week still reports');
 
 console.log('All checks passed');
