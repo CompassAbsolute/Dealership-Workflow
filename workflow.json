@@ -1,0 +1,328 @@
+{
+  "name": "SupaMotors - Booking to Feedback",
+  "nodes": [
+    {
+      "name": "Note: Intake",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, -180],
+      "parameters": { "content": "## 1. Website booking or enquiry\nChecked, saved to Supabase, copied to Google Sheets, emailed to the dealership.", "width": 1380, "height": 400 }
+    },
+    {
+      "name": "Note: Call",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 260],
+      "parameters": { "content": "## 2. Dealership calls the client\nStaff record the outcome: visit confirmed, sorted on the phone, or cancelled.", "width": 700, "height": 220 }
+    },
+    {
+      "name": "Note: Follow-up",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 520],
+      "parameters": { "content": "## 3. After the visit or call\nOne message by email or WhatsApp: feedback link and inventory link. Only with consent.", "width": 1380, "height": 360 }
+    },
+    {
+      "name": "Note: Feedback",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 920],
+      "parameters": { "content": "## 4. Client feedback\nDid they find what they were looking for?", "width": 700, "height": 220 }
+    },
+    {
+      "name": "Website form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "supamotors-booking",
+      "parameters": { "httpMethod": "POST", "path": "supamotors-booking", "responseMode": "responseNode", "options": {} }
+    },
+    {
+      "name": "Check booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body ?? {};\nconst s = (v, max) => String(v ?? '').trim().slice(0, max);\nconst row = {\n  type: s(b.type, 20) || 'enquiry',\n  name: s(b.name, 100),\n  email: s(b.email, 254).toLowerCase(),\n  phone: s(b.phone, 30).replace(/[\\s().-]/g, ''),\n  vehicle: s(b.vehicle, 200),\n  message: s(b.message, 2000),\n  preferred_at: s(b.preferred_at, 50),\n  contact_by: s(b.contact_by, 20) || 'email',\n  consent: ['on', 'yes', 'true', true].includes(b.consent),\n};\nconst bad = [];\n// hidden \"website\" field: people never see it, bots fill it in\nif (s(b.website, 200)) bad.push('form');\nif (!['booking', 'enquiry'].includes(row.type)) bad.push('type');\nif (!row.name) bad.push('name');\n// one address only, so the form can never email a list\nif (!/^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$/.test(row.email)) bad.push('email');\nif (!/^\\+?\\d{8,15}$/.test(row.phone)) bad.push('phone');\nif (!['email', 'whatsapp'].includes(row.contact_by)) bad.push('contact method');\nif (row.contact_by === 'whatsapp' && !row.phone.startsWith('+')) bad.push('phone (WhatsApp needs the country code, e.g. +64)');\nif (row.type === 'booking' && !row.preferred_at) bad.push('preferred date and time');\nreturn [{ json: bad.length ? { error: 'Please check: ' + bad.join(', ') } : row }];"
+      }
+    },
+    {
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "no-error", "leftValue": "={{ $json.error ?? '' }}", "rightValue": "", "operator": { "type": "string", "operation": "empty", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Show error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [660, 140],
+      "parameters": { "respondWith": "text", "responseBody": "={{ $json.error }}", "options": { "responseCode": 400 } }
+    },
+    {
+      "name": "Save booking",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [660, -60],
+      "parameters": { "resource": "row", "operation": "create", "tableId": "bookings", "dataToSend": "autoMapInputData", "inputsToIgnore": "" }
+    },
+    {
+      "name": "Email dealership",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [880, -100],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "fromEmail": "bookings@supamotors.example",
+        "toEmail": "sales@supamotors.example",
+        "subject": "=New {{ $json.type }}: {{ $json.name }}",
+        "emailFormat": "text",
+        "text": "=Name: {{ $json.name }}\nPhone: {{ $json.phone }}\nEmail: {{ $json.email }}\nVehicle: {{ $json.vehicle }}\nPreferred time: {{ $json.preferred_at }}\nMessage: {{ $json.message }}\nFollow up by: {{ $json.contact_by }}{{ $json.consent ? '' : ' (no consent, no follow-up)' }}\n\nCall the client. Sort it on the phone if you can, otherwise confirm a visit time. Then record the outcome:\nhttps://YOUR-N8N-DOMAIN/form/call-outcome?id={{ $json.id }}",
+        "options": { "appendAttribution": false }
+      }
+    },
+    {
+      "name": "Thank-you page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, -100],
+      "parameters": { "respondWith": "redirect", "redirectURL": "https://supamotors.example/thanks", "options": {} }
+    },
+    {
+      "name": "Sync to sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 340],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "mode": "url", "value": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Bookings" },
+        "columns": { "mappingMode": "autoMapInputData", "value": {}, "matchingColumns": ["id"], "schema": [] },
+        "options": { "cellFormat": "RAW" }
+      }
+    },
+    {
+      "name": "Call outcome form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [0, 340],
+      "webhookId": "supamotors-call-outcome",
+      "parameters": {
+        "authentication": "basicAuth",
+        "formTitle": "Call outcome",
+        "formDescription": "Staff only. Record what happened on the call.",
+        "responseMode": "lastNode",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Booking ID", "fieldName": "id", "fieldType": "text", "requiredField": true },
+            { "fieldLabel": "Outcome", "fieldName": "outcome", "fieldType": "dropdown", "requiredField": true, "fieldOptions": { "values": [{ "option": "Appointment confirmed" }, { "option": "Sorted on the phone, no visit needed" }, { "option": "Cancelled or no answer" }] } },
+            { "fieldLabel": "Appointment date", "fieldName": "date", "fieldType": "date" },
+            { "fieldLabel": "Appointment time", "fieldName": "time", "fieldType": "text", "placeholder": "14:30" },
+            { "fieldLabel": "Call notes", "fieldName": "notes", "fieldType": "textarea" }
+          ]
+        },
+        "options": { "path": "call-outcome" }
+      }
+    },
+    {
+      "name": "Check outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 340],
+      "parameters": {
+        "jsCode": "const f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('The booking ID is not valid');\nconst status = { 'Appointment confirmed': 'confirmed', 'Sorted on the phone, no visit needed': 'resolved_by_phone', 'Cancelled or no answer': 'cancelled' }[f.outcome];\nif (!status) throw new Error('Pick an outcome');\n\nlet appointment_at = null;\nif (status === 'confirmed') {\n  const time = String(f.time ?? '').trim();\n  if (!/^([01]?\\d|2[0-3]):[0-5]\\d$/.test(time)) throw new Error('Enter the time like 14:30');\n  // read in the workflow's timezone, stored as UTC\n  const at = DateTime.fromISO(`${f.date}T${time.padStart(5, '0')}`);\n  if (!f.date || !at.isValid) throw new Error('Pick the appointment date');\n  appointment_at = at.toUTC().toISO();\n}\n// sorted on the phone: the call itself is the visit, so follow-up timing starts now\nif (status === 'resolved_by_phone') appointment_at = DateTime.now().toUTC().toISO();\n\nreturn [{ json: { id, status, appointment_at, call_notes: String(f.notes ?? '').trim().slice(0, 2000) } }];"
+      }
+    },
+    {
+      "name": "Update booking",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [440, 340],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $json.id }}" }] },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "id"
+      }
+    },
+    {
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 680],
+      "parameters": { "rule": { "interval": [{ "field": "hours", "hoursInterval": 1 }] } }
+    },
+    {
+      "name": "Due for follow-up",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 680],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "bookings",
+        "returnAll": true,
+        "filterType": "string",
+        "filterString": "=status=in.(confirmed,resolved_by_phone)&consent=is.true&followed_up_at=is.null&appointment_at=lt.{{ $now.minus({ hours: 3 }).toUTC().toISO() }}"
+      }
+    },
+    {
+      "name": "Write message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 680],
+      "parameters": {
+        "jsCode": "const FEEDBACK_FORM = 'https://YOUR-N8N-DOMAIN/form/feedback';\nconst INVENTORY = 'https://supamotors.example/inventory';\n\nreturn $input.all()\n  // repeats the query's filter, so a broken filter can never message the wrong people\n  .filter(({ json: b }) => b.consent && !b.followed_up_at && ['confirmed', 'resolved_by_phone'].includes(b.status) && Date.parse(b.appointment_at) < Date.now())\n  .map(({ json: b }) => {\n    const first = String(b.name).split(' ')[0];\n    const feedback = `${FEEDBACK_FORM}?id=${b.id}`;\n    return { json: {\n      id: b.id, contact_by: b.contact_by, email: b.email, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, feedback, inventory: INVENTORY,\n      text: `Hi ${first},\\n\\nThanks for choosing SupaMotors. Did you find what you were looking for? Tell us here, it takes 30 seconds:\\n${feedback}\\n\\nStill looking? See every car we have in stock:\\n${INVENTORY}`,\n    } };\n  });"
+      }
+    },
+    {
+      "name": "WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [660, 680],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "is-whatsapp", "leftValue": "={{ $json.contact_by }}", "rightValue": "whatsapp", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1,
+      "position": [880, 600],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendTemplate",
+        "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "={{ $json.whatsapp }}",
+        "template": "visit_feedback|en",
+        "components": {
+          "component": [{
+            "type": "body",
+            "bodyParameters": { "parameter": [
+              { "type": "text", "text": "={{ $json.first }}" },
+              { "type": "text", "text": "={{ $json.feedback }}" },
+              { "type": "text", "text": "={{ $json.inventory }}" }
+            ] }
+          }]
+        }
+      }
+    },
+    {
+      "name": "Send email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [880, 760],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "fromEmail": "hello@supamotors.example",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Did you find what you were looking for?",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      }
+    },
+    {
+      "name": "Mark followed up",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1100, 680],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $('Write message').item.json.id }}" }] },
+        "dataToSend": "defineBelow",
+        "fieldsUi": { "fieldValues": [{ "fieldId": "followed_up_at", "fieldValue": "={{ $now.toUTC().toISO() }}" }] }
+      }
+    },
+    {
+      "name": "Feedback form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [0, 1000],
+      "webhookId": "supamotors-feedback",
+      "parameters": {
+        "formTitle": "How did we do?",
+        "formDescription": "Thanks for choosing SupaMotors.",
+        "responseMode": "lastNode",
+        "formFields": {
+          "values": [
+            { "fieldName": "id", "fieldType": "hiddenField", "fieldValue": "" },
+            { "fieldLabel": "Did you find what you were looking for?", "fieldName": "found", "fieldType": "dropdown", "requiredField": true, "fieldOptions": { "values": [{ "option": "Yes" }, { "option": "Partly" }, { "option": "No" }] } },
+            { "fieldLabel": "Anything we could do better?", "fieldName": "feedback", "fieldType": "textarea" }
+          ]
+        },
+        "options": { "path": "feedback" }
+      }
+    },
+    {
+      "name": "Check feedback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 1000],
+      "parameters": {
+        "jsCode": "const f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('This feedback link is not valid');\nconst found = { Yes: 'yes', Partly: 'partly', No: 'no' }[f.found];\nif (!found) throw new Error('Pick an answer');\nreturn [{ json: { id, found, feedback: String(f.feedback ?? '').trim().slice(0, 2000) } }];"
+      }
+    },
+    {
+      "name": "Save feedback",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [440, 1000],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $json.id }}" }] },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "id"
+      }
+    }
+  ],
+  "connections": {
+    "Website form": { "main": [[{ "node": "Check booking", "type": "main", "index": 0 }]] },
+    "Check booking": { "main": [[{ "node": "Valid?", "type": "main", "index": 0 }]] },
+    "Valid?": { "main": [[{ "node": "Save booking", "type": "main", "index": 0 }], [{ "node": "Show error", "type": "main", "index": 0 }]] },
+    "Save booking": { "main": [[{ "node": "Email dealership", "type": "main", "index": 0 }, { "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Email dealership": { "main": [[{ "node": "Thank-you page", "type": "main", "index": 0 }]] },
+    "Call outcome form": { "main": [[{ "node": "Check outcome", "type": "main", "index": 0 }]] },
+    "Check outcome": { "main": [[{ "node": "Update booking", "type": "main", "index": 0 }]] },
+    "Update booking": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Every hour": { "main": [[{ "node": "Due for follow-up", "type": "main", "index": 0 }]] },
+    "Due for follow-up": { "main": [[{ "node": "Write message", "type": "main", "index": 0 }]] },
+    "Write message": { "main": [[{ "node": "WhatsApp?", "type": "main", "index": 0 }]] },
+    "WhatsApp?": { "main": [[{ "node": "Send WhatsApp", "type": "main", "index": 0 }], [{ "node": "Send email", "type": "main", "index": 0 }]] },
+    "Send WhatsApp": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }], []] },
+    "Send email": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }], []] },
+    "Mark followed up": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Feedback form": { "main": [[{ "node": "Check feedback", "type": "main", "index": 0 }]] },
+    "Check feedback": { "main": [[{ "node": "Save feedback", "type": "main", "index": 0 }]] },
+    "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
