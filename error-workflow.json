@@ -1,0 +1,47 @@
+{
+  "name": "SupaMotors - Failure alert",
+  "nodes": [
+    {
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, -160],
+      "parameters": { "content": "## Failure alert\nRuns when any step of the main workflow fails, and emails the dealership which step, why, and a link to the run.\nSelect this workflow in the main workflow's settings under Error workflow.", "width": 720, "height": 320 }
+    },
+    {
+      "name": "When the main workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "name": "Write alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0],
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nconst ex = e.execution ?? {};\nconst step = ex.lastNodeExecuted ?? e.trigger?.node?.name ?? 'unknown step';\nconst why = ex.error?.message ?? e.trigger?.error?.message ?? 'no details';\nreturn [{ json: {\n  subject: `SupaMotors automation failed: ${step}`,\n  text: [\n    `A step in \"${e.workflow?.name ?? 'the workflow'}\" failed, so something may not have been sent or saved.`,\n    '',\n    `Step: ${step}`,\n    `Error: ${why}`,\n    `When: ${new Date().toISOString()}`,\n    ex.url ? `Open the run: ${ex.url}` : 'Open n8n > Executions to see the run.',\n    '',\n    'Bookings are saved in Supabase before any email goes out, so no client details are lost. Check the run, fix the cause, and contact any client who missed a message.',\n  ].join('\\n'),\n} }];"
+      }
+    },
+    {
+      "name": "Alert dealership",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [440, 0],
+      "parameters": {
+        "fromEmail": "bookings@supamotors.example",
+        "toEmail": "manager@supamotors.example",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      }
+    }
+  ],
+  "connections": {
+    "When the main workflow fails": { "main": [[{ "node": "Write alert", "type": "main", "index": 0 }]] },
+    "Write alert": { "main": [[{ "node": "Alert dealership", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

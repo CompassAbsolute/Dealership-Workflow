@@ -11,12 +11,16 @@ for (const [from, { main }] of Object.entries(wf.connections)) {
 // Stand-in for n8n's Luxon DateTime: local time in, UTC out
 const DateTime = {
   fromISO: (s) => { const d = new Date(s); return { isValid: !isNaN(d), toUTC: () => ({ toISO: () => d.toISOString() }), toFormat: () => d.toISOString() }; },
-  now: () => ({ toUTC: () => ({ toISO: () => new Date().toISOString() }) }),
+  clock: { weekday: 3, hour: 10 }, // Wednesday 10am in the workflow's timezone
+  now: () => ({ ...DateTime.clock, toUTC: () => ({ toISO: () => new Date().toISOString() }) }),
 };
-const run = (node, ...items) => {
+// $node stands in for n8n's $('Other node')
+const run = (node, ...items) => runWith({}, node, ...items);
+const runWith = (other, node, ...items) => {
   const code = wf.nodes.find((n) => n.name === node).parameters.jsCode;
   const $input = { all: () => items.map((json) => ({ json })), first: () => ({ json: items[0] }) };
-  return new Function('$input', 'DateTime', code)($input, DateTime).map((i) => i.json);
+  const $ = (name) => ({ first: () => ({ json: other[name] }) });
+  return new Function('$input', 'DateTime', '$', code)($input, DateTime, $).map((i) => i.json);
 };
 const ID = '3f2a1c9e-8b7d-4e6f-a5c4-1b2d3e4f5a6b';
 
@@ -93,6 +97,29 @@ assert.match(nudge.subject, /2 clients/);
 assert.match(nudge.text, /call-outcome\?id=/);
 assert.strictEqual(run('Write nudge', lead({ status: 'confirmed' })).length, 0);
 assert.strictEqual(run('Write nudge', lead({ id: '1),or=(x' })).length, 0, 'ids are UUIDs only');
+// sales hours only: Mon-Sat 8:00-18:00
+for (const [clock, sends] of [[{ weekday: 1, hour: 8 }, 1], [{ weekday: 6, hour: 17 }, 1], [{ weekday: 7, hour: 10 }, 0], [{ weekday: 3, hour: 7 }, 0], [{ weekday: 3, hour: 18 }, 0]]) {
+  DateTime.clock = clock;
+  assert.strictEqual(run('Write nudge', lead()).length, sends, JSON.stringify(clock));
+}
+DateTime.clock = { weekday: 3, hour: 10 };
+
+// Repeat bookings: same email or phone within 10 minutes is not saved again
+const newRow = { name: 'Ann Lee', email: 'ann@example.com', phone: '+64211234567' };
+const repeat = (...found) => runWith({ 'Check booking': newRow }, 'Repeat?', ...found)[0].repeat;
+assert.strictEqual(repeat({}), false, 'nothing found');
+assert.strictEqual(repeat({ id: ID, email: 'ann@example.com', phone: '+640000000', created_at: ago(0.05) }), true, 'same email');
+assert.strictEqual(repeat({ id: ID, email: 'x@y.com', phone: '+64211234567', created_at: ago(0.05) }), true, 'same phone');
+assert.strictEqual(repeat({ id: ID, email: 'ann@example.com', phone: '+64211234567', created_at: ago(1) }), false, 'over 10 minutes ago');
+assert.strictEqual(repeat({ id: ID, email: 'x@y.com', phone: '+640000000', created_at: ago(0.05) }), false, 'someone else');
+
+// Failures: every step that can fail quietly routes its error output to Report failure
+for (const n of wf.nodes.filter((x) => x.onError === 'continueErrorOutput' && !/^Check /.test(x.name))) {
+  assert((wf.connections[n.name]?.main[1] ?? []).some((c) => c.node === 'Report failure'), `${n.name} error output`);
+}
+assert(!wf.nodes.some((n) => n.onError === 'continueRegularOutput'), 'no step swallows its errors');
+const ew = require('./error-workflow.json');
+assert(ew.nodes.some((n) => n.type === 'n8n-nodes-base.errorTrigger'));
 
 // 7. Weekly report
 const [rep] = run('Write report',

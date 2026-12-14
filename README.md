@@ -53,10 +53,19 @@ flowchart TD
     W(["Website form<br/>POST /webhook/supamotors-booking"]) --> CB["Check booking<br/>trim, lowercase email, strip phone,<br/>bot trap, one email only,<br/>WhatsApp needs +country code"]
     CB --> V{"Valid?"}
     V -- no --> ER["Show error<br/>400 + what to fix"]
-    V -- yes --> SB["Save booking<br/>status = new"]
+    V -- yes --> RL["Same person, last 10 min<br/>Repeat? lookup by email or phone"]
+    RL --> NR{"New request?"}
+    NR -- "repeat: not saved again" --> TY
+    NR -- yes --> SB["Save booking<br/>status = new"]
     SB --> ED["Email dealership<br/>to sales@ with call-outcome link"]
     ED --> TY["Thank-you page<br/>redirect to /thanks"]
   end
+
+  subgraph S0["Failure alerts"]
+    RF["Report failure<br/>any failed email, WhatsApp or sheet copy"] --> AW(["Failure alert workflow<br/>error-workflow.json"])
+    AW --> AM["Alert dealership<br/>to manager@: step, error, link to the run"]
+  end
+  ED -. "if it fails" .-> RF
 
   subgraph S2["2. Staff call the client"]
     CO(["Call outcome form<br/>/form/call-outcome, staff login"]) --> CK["Check outcome<br/>valid booking ID, date + time"]
@@ -98,7 +107,7 @@ flowchart TD
   end
 
   subgraph S6["6. Uncalled leads"]
-    NC["Not called after 2h<br/>status still new, not nudged"] --> WN["Write nudge<br/>one list for all of them"]
+    NC["Not called after 2h<br/>status still new, not nudged"] --> WN["Write nudge<br/>sales hours only, Mon-Sat 8-18<br/>one list for all of them"]
     WN --> ES["Email sales<br/>name, phone, car, hours waiting,<br/>link to record the call"] --> MN["Mark nudged<br/>nudged_at"]
   end
 
@@ -156,7 +165,7 @@ stateDiagram-v2
 | 3. Follow-up | Three hours after the visit (or after a call that sorted it out), the client gets a message by email or WhatsApp, whichever they chose. It asks whether they found what they were looking for and links to the inventory. If they haven't answered after 3 days, they get one reminder, and that is the last message. This happens only if they ticked consent. |
 | 4. Feedback | Their answer is saved to Supabase and the sheet. |
 | 5. Visit reminder | Within 24 hours of a confirmed visit, the client gets one email with the day, time and car, so fewer people miss their visit. |
-| 6. Uncalled leads | Every hour, any booking or enquiry nobody has called for 2 hours goes to sales in a single email, with a link to record each call. Each lead is flagged once. |
+| 6. Uncalled leads | Every hour during sales hours, any booking or enquiry nobody has called for 2 hours goes to sales in a single email, with a link to record each call. Each lead is flagged once. |
 | 7. Weekly report | Monday 8am, the manager gets the week's leads, how many were called, visits booked, visits avoided by phone, cancellations and what clients said. |
 
 ## Setup
@@ -167,7 +176,9 @@ stateDiagram-v2
 4. **WhatsApp:** in Meta Business, get two templates approved, each with 3 variables (first name, feedback link, inventory link): `visit_feedback` for the first message and `visit_feedback_reminder` for the reminder. Set **Phone number ID** on **Send WhatsApp**. If you skip WhatsApp, remove the WhatsApp option from your website form.
 5. **Staff form:** add a Basic Auth credential to **Call outcome form**.
 6. **Links:** replace `YOUR-N8N-DOMAIN` (in **Email dealership**, **Write message** and **Write nudge**), `/thanks` and `/inventory` with your real addresses, and the dealership phone number in **Write reminder**.
-7. Set the workflow timezone to the dealership's own (Workflow settings), then activate the workflow.
+7. **Failure alerts:** import `error-workflow.json`, add the SMTP credential to **Alert dealership**, and publish it. Then in the main workflow's settings, set **Error workflow** to "SupaMotors - Failure alert".
+8. **Sales hours:** the uncalled-lead email only goes out Monday to Saturday, 8:00–18:00. Change `OPEN_DAYS`, `OPEN_HOUR` and `CLOSE_HOUR` at the top of **Write nudge** to match the dealership.
+9. Set the workflow timezone to the dealership's own (Workflow settings), then publish the workflow.
 
 ## Website form
 
@@ -193,10 +204,9 @@ The hidden `website` field is a bot trap. Leave it in.
 
 ## Before real clients use it
 
-- **No rate limit:** the form has no rate limit beyond the bot trap. Put the webhook behind Cloudflare or similar if spam arrives.
-- **Errors fail quietly:** if the dealership email or the sheet copy fails, the booking is still in Supabase but nobody is alerted. Set an n8n error workflow.
+- **Spam:** the form skips bots with a hidden field, and anyone who has sent a request from the same email or phone in the last 10 minutes. Someone using a new email and phone each time still gets through, so put the webhook behind a Cloudflare rate-limiting rule (free plan) before you advertise the site.
+- **Failure alerts use the same email account:** if the SMTP account itself is down, the alert can't be sent either. The booking is still safe in Supabase, and every failed run is listed in n8n under Executions.
 - **Follow-up stops at two:** each booking gets at most one feedback message and one reminder.
-- **Nudges run around the clock:** a lead that arrives at 2am is flagged to sales at 4am. Add an office-hours check in **Write nudge** if that is noise.
 - **Visit reminders are email only:** WhatsApp would need a third approved template.
 - **Privacy:** check the privacy law where you operate before messaging clients.
 
