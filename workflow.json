@@ -34,7 +34,7 @@
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [-40, 1180],
-      "parameters": { "content": "## 5. Visit reminder\nThe day before a confirmed visit, the client gets an email with the time. Fewer no-shows.", "width": 1160, "height": 220 }
+      "parameters": { "content": "## 5. Visit reminder\nThe day before a confirmed visit, the client gets an email or WhatsApp with the time. Fewer no-shows.", "width": 1160, "height": 220 }
     },
     {
       "name": "Note: Nudge",
@@ -64,7 +64,7 @@
       "typeVersion": 2,
       "position": [220, 0],
       "parameters": {
-        "jsCode": "const b = $input.first().json.body ?? {};\nconst s = (v, max) => String(v ?? '').trim().slice(0, max);\nconst row = {\n  type: s(b.type, 20) || 'enquiry',\n  name: s(b.name, 100),\n  email: s(b.email, 254).toLowerCase(),\n  phone: s(b.phone, 30).replace(/[\\s().-]/g, ''),\n  vehicle: s(b.vehicle, 200),\n  message: s(b.message, 2000),\n  preferred_at: s(b.preferred_at, 50),\n  contact_by: s(b.contact_by, 20) || 'email',\n  consent: ['on', 'yes', 'true', true].includes(b.consent),\n};\nconst bad = [];\n// hidden \"website\" field: people never see it, bots fill it in\nif (s(b.website, 200)) bad.push('form');\nif (!['booking', 'enquiry'].includes(row.type)) bad.push('type');\nif (!row.name) bad.push('name');\n// one address only, so the form can never email a list\nif (!/^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$/.test(row.email)) bad.push('email');\nif (!/^\\+?\\d{8,15}$/.test(row.phone)) bad.push('phone');\nif (!['email', 'whatsapp'].includes(row.contact_by)) bad.push('contact method');\nif (row.contact_by === 'whatsapp' && !row.phone.startsWith('+')) bad.push('phone (WhatsApp needs the country code, e.g. +64)');\nif (row.type === 'booking' && !row.preferred_at) bad.push('preferred date and time');\nreturn [{ json: bad.length ? { error: 'Please check: ' + bad.join(', ') } : row }];"
+        "jsCode": "const b = $input.first().json.body ?? {};\nconst h = $input.first().json.headers ?? {};\nconst s = (v, max) => String(v ?? '').trim().slice(0, max);\n// Cloudflare's header if present, else the entry added by the nearest proxy (the first entry can be faked)\nconst ip = s(h['cf-connecting-ip'] || String(h['x-forwarded-for'] ?? '').split(',').pop(), 45);\nconst row = {\n  ip,\n  type: s(b.type, 20) || 'enquiry',\n  name: s(b.name, 100),\n  email: s(b.email, 254).toLowerCase(),\n  phone: s(b.phone, 30).replace(/[\\s().-]/g, ''),\n  vehicle: s(b.vehicle, 200),\n  message: s(b.message, 2000),\n  preferred_at: s(b.preferred_at, 50),\n  contact_by: s(b.contact_by, 20) || 'email',\n  consent: ['on', 'yes', 'true', true].includes(b.consent),\n};\nconst bad = [];\n// hidden \"website\" field: people never see it, bots fill it in\nif (s(b.website, 200)) bad.push('form');\nif (!['booking', 'enquiry'].includes(row.type)) bad.push('type');\nif (!row.name) bad.push('name');\n// one address only, so the form can never email a list\nif (!/^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$/.test(row.email)) bad.push('email');\nif (!/^\\+?\\d{8,15}$/.test(row.phone)) bad.push('phone');\nif (!['email', 'whatsapp'].includes(row.contact_by)) bad.push('contact method');\nif (row.contact_by === 'whatsapp' && !row.phone.startsWith('+')) bad.push('phone (WhatsApp needs the country code, e.g. +64)');\nif (row.type === 'booking' && !row.preferred_at) bad.push('preferred date and time');\nreturn [{ json: bad.length ? { error: 'Please check: ' + bad.join(', ') } : row }];"
       }
     },
     {
@@ -107,7 +107,7 @@
         "tableId": "bookings",
         "returnAll": true,
         "filterType": "string",
-        "filterString": "=or=(email.eq.{{ JSON.stringify($json.email) }},phone.like.*{{ $json.phone.replace(/\\D/g, '') }})&created_at=gt.{{ $now.minus({ minutes: 10 }).toUTC().toISO() }}"
+        "filterString": "=or=(email.eq.{{ JSON.stringify($json.email) }},phone.like.*{{ $json.phone.replace(/\\D/g, '') }},ip.eq.{{ JSON.stringify($json.ip || 'none') }})&created_at=gt.{{ $now.minus({ minutes: 10 }).toUTC().toISO() }}"
       }
     },
     {
@@ -116,7 +116,7 @@
       "typeVersion": 2,
       "position": [800, -60],
       "parameters": {
-        "jsCode": "// one request per email or phone every 10 minutes: stops double-clicks and simple spam floods\nconst row = $('Check booking').first().json;\nconst recent = $input.all().filter((i) => i.json.id && (i.json.email === row.email || i.json.phone === row.phone) && Date.parse(i.json.created_at) > Date.now() - 10 * 60000);\nreturn [{ json: { ...row, repeat: recent.length > 0 } }];"
+        "jsCode": "// in any 10 minutes: one request per email or phone, and 3 per IP address (an office or family can share one)\nconst row = $('Check booking').first().json;\nconst recent = $input.all().map((i) => i.json).filter((r) => r.id && Date.parse(r.created_at) > Date.now() - 10 * 60000);\nconst samePerson = recent.some((r) => r.email === row.email || r.phone === row.phone);\nconst sameIp = row.ip ? recent.filter((r) => r.ip === row.ip).length : 0;\nreturn [{ json: { ...row, repeat: samePerson || sameIp >= 3 } }];"
       }
     },
     {
@@ -255,7 +255,7 @@
       "typeVersion": 2,
       "position": [440, 680],
       "parameters": {
-        "jsCode": "const FEEDBACK_FORM = 'https://YOUR-N8N-DOMAIN/form/feedback';\nconst INVENTORY = 'https://supamotors.example/inventory';\nconst H = 3600000;\nconst now = Date.now();\n// 1: 3 hours after the visit or call. 2: one reminder 3 days after that, only if they have not answered.\nconst stageOf = (b) => {\n  if (!b.consent || b.found || b.second_followup_at || !['confirmed', 'resolved_by_phone'].includes(b.status)) return 0;\n  if (!b.followed_up_at) return Date.parse(b.appointment_at) < now - 3 * H ? 1 : 0;\n  return Date.parse(b.followed_up_at) < now - 72 * H ? 2 : 0;\n};\n\nreturn $input.all()\n  // repeats the query's filter, so a broken filter can never message the wrong people\n  .map(({ json: b }) => ({ b, stage: stageOf(b) }))\n  .filter(({ stage }) => stage)\n  .map(({ b, stage }) => {\n    const first = String(b.name).split(' ')[0];\n    const feedback = `${FEEDBACK_FORM}?id=${b.id}`;\n    const text = stage === 1\n      ? `Hi ${first},\\n\\nThanks for choosing SupaMotors. Did you find what you were looking for? Tell us here, it takes 30 seconds:\\n${feedback}\\n\\nStill looking? See every car we have in stock:\\n${INVENTORY}`\n      : `Hi ${first},\\n\\nA quick one from SupaMotors: did you find the car you were after? One tap tells us:\\n${feedback}\\n\\nWe get new stock every week:\\n${INVENTORY}\\n\\nThis is our last message about your visit.`;\n    return { json: {\n      id: b.id, stage, stamp: stage === 1 ? 'followed_up_at' : 'second_followup_at',\n      contact_by: b.contact_by, email: b.email, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, feedback, inventory: INVENTORY, text,\n      subject: stage === 1 ? 'Did you find what you were looking for?' : 'Still looking for the right car?',\n      template: stage === 1 ? 'visit_feedback|en' : 'visit_feedback_reminder|en',\n    } };\n  });"
+        "jsCode": "const FEEDBACK_FORM = 'https://YOUR-N8N-DOMAIN/form/feedback';\nconst STOP_FORM = 'https://YOUR-N8N-DOMAIN/form/stop-messages';\nconst INVENTORY = 'https://supamotors.example/inventory';\nconst H = 3600000;\nconst now = Date.now();\n// 1: 3 hours after the visit or call. 2: one reminder 3 days after that, only if they have not answered.\nconst stageOf = (b) => {\n  if (!b.consent || b.found || b.second_followup_at || !['confirmed', 'resolved_by_phone'].includes(b.status)) return 0;\n  if (!b.followed_up_at) return Date.parse(b.appointment_at) < now - 3 * H ? 1 : 0;\n  return Date.parse(b.followed_up_at) < now - 72 * H ? 2 : 0;\n};\n\nreturn $input.all()\n  // repeats the query's filter, so a broken filter can never message the wrong people\n  .map(({ json: b }) => ({ b, stage: stageOf(b) }))\n  .filter(({ stage }) => stage)\n  .map(({ b, stage }) => {\n    const first = String(b.name).split(' ')[0];\n    const feedback = `${FEEDBACK_FORM}?id=${b.id}`;\n    const stop = `${STOP_FORM}?id=${b.id}`;\n    const text = (stage === 1\n      ? `Hi ${first},\\n\\nThanks for choosing SupaMotors. Did you find what you were looking for? Tell us here, it takes 30 seconds:\\n${feedback}\\n\\nStill looking? See every car we have in stock:\\n${INVENTORY}`\n      : `Hi ${first},\\n\\nA quick one from SupaMotors: did you find the car you were after? One tap tells us:\\n${feedback}\\n\\nWe get new stock every week:\\n${INVENTORY}\\n\\nThis is our last message about your visit.`)\n      + `\\n\\nNo more messages from us: ${stop}`;\n    return { json: {\n      id: b.id, stage, stamp: stage === 1 ? 'followed_up_at' : 'second_followup_at',\n      contact_by: b.contact_by, email: b.email, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, feedback, inventory: INVENTORY, stop, text,\n      subject: stage === 1 ? 'Did you find what you were looking for?' : 'Still looking for the right car?',\n      template: stage === 1 ? 'visit_feedback|en' : 'visit_feedback_reminder|en',\n    } };\n  });"
       }
     },
     {
@@ -290,7 +290,8 @@
             "bodyParameters": { "parameter": [
               { "type": "text", "text": "={{ $json.first }}" },
               { "type": "text", "text": "={{ $json.feedback }}" },
-              { "type": "text", "text": "={{ $json.inventory }}" }
+              { "type": "text", "text": "={{ $json.inventory }}" },
+              { "type": "text", "text": "={{ $json.stop }}" }
             ] }
           }]
         }
@@ -462,14 +463,14 @@
       "typeVersion": 2,
       "position": [440, 1260],
       "parameters": {
-        "jsCode": "const DEALERSHIP_PHONE = '+64 9 000 0000';\nconst now = Date.now();\n\nreturn $input.all()\n  // repeats the query's filter: confirmed, not reminded, visit within the next 24 hours\n  .filter(({ json: b }) => b.status === 'confirmed' && !b.reminded_at && Date.parse(b.appointment_at) > now && Date.parse(b.appointment_at) < now + 24 * 3600000)\n  .map(({ json: b }) => {\n    const first = String(b.name).split(' ')[0];\n    // shown in the workflow's timezone, set in Workflow settings\n    const when = DateTime.fromISO(b.appointment_at).toFormat(\"cccc d LLLL 'at' h:mm a\");\n    return { json: {\n      id: b.id, email: b.email,\n      subject: `Your SupaMotors visit: ${when}`,\n      text: `Hi ${first},\\n\\nSee you ${when} at SupaMotors.${b.vehicle ? `\\nWe'll have the ${b.vehicle} ready for you.` : ''}\\n\\nCan't make it? Call us on ${DEALERSHIP_PHONE} and we'll find another time.`,\n    } };\n  });"
+        "jsCode": "const DEALERSHIP_PHONE = '+64 9 000 0000';\nconst now = Date.now();\n\nreturn $input.all()\n  // repeats the query's filter: confirmed, not reminded, visit within the next 24 hours\n  .filter(({ json: b }) => b.status === 'confirmed' && !b.reminded_at && Date.parse(b.appointment_at) > now && Date.parse(b.appointment_at) < now + 24 * 3600000)\n  .map(({ json: b }) => {\n    const first = String(b.name).split(' ')[0];\n    // shown in the workflow's timezone, set in Workflow settings\n    const when = DateTime.fromISO(b.appointment_at).toFormat(\"cccc d LLLL 'at' h:mm a\");\n    return { json: {\n      id: b.id, email: b.email, contact_by: b.contact_by, whatsapp: String(b.phone).replace(/^\\+/, ''),\n      first, when, phone: DEALERSHIP_PHONE, template: 'visit_reminder|en',\n      subject: `Your SupaMotors visit: ${when}`,\n      text: `Hi ${first},\\n\\nSee you ${when} at SupaMotors.${b.vehicle ? `\\nWe'll have the ${b.vehicle} ready for you.` : ''}\\n\\nCan't make it? Call us on ${DEALERSHIP_PHONE} and we'll find another time.`,\n    } };\n  });"
       }
     },
     {
       "name": "Send reminder",
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
-      "position": [660, 1260],
+      "position": [880, 1320],
       "onError": "continueErrorOutput",
       "parameters": {
         "fromEmail": "hello@supamotors.example",
@@ -484,7 +485,7 @@
       "name": "Mark reminded",
       "type": "n8n-nodes-base.supabase",
       "typeVersion": 1,
-      "position": [880, 1260],
+      "position": [1100, 1260],
       "parameters": {
         "resource": "row",
         "operation": "update",
@@ -548,6 +549,125 @@
         "dataToSend": "defineBelow",
         "fieldsUi": { "fieldValues": [{ "fieldId": "nudged_at", "fieldValue": "={{ $now.toUTC().toISO() }}" }] }
       }
+    },
+    {
+      "name": "Reminder by WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [660, 1260],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "is-whatsapp", "leftValue": "={{ $json.contact_by }}", "rightValue": "whatsapp", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Send WhatsApp reminder",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1,
+      "position": [880, 1200],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendTemplate",
+        "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "={{ $json.whatsapp }}",
+        "template": "={{ $json.template }}",
+        "components": {
+          "component": [{
+            "type": "body",
+            "bodyParameters": { "parameter": [
+              { "type": "text", "text": "={{ $json.first }}" },
+              { "type": "text", "text": "={{ $json.when }}" },
+              { "type": "text", "text": "={{ $json.phone }}" }
+            ] }
+          }]
+        }
+      }
+    },
+    {
+      "name": "Note: Stop",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, 1960],
+      "parameters": { "content": "## 8. Stop messages\nEvery follow-up links here. One click turns consent off, so no more feedback messages go out.", "width": 940, "height": 220 }
+    },
+    {
+      "name": "Stop messages form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [0, 2040],
+      "webhookId": "supamotors-stop-messages",
+      "parameters": {
+        "formTitle": "Stop messages from SupaMotors",
+        "formDescription": "We won't send you any more messages about your visit.",
+        "responseMode": "lastNode",
+        "formFields": {
+          "values": [
+            { "fieldName": "id", "fieldType": "hiddenField", "fieldValue": "" },
+            { "fieldLabel": "Stop messages?", "fieldName": "stop", "fieldType": "dropdown", "requiredField": true, "fieldOptions": { "values": [{ "option": "Yes, stop" }] } }
+          ]
+        },
+        "options": { "path": "stop-messages" }
+      }
+    },
+    {
+      "name": "Check stop",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 2040],
+      "parameters": {
+        "jsCode": "// a form, not a plain link: email scanners open links and would stop messages nobody asked to stop\nconst id = String($input.first().json.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return [{ json: { error: 'This link is not complete. Open it again from your email or message, or call us and we will stop them.' } }];\nreturn [{ json: { id, consent: false } }];"
+      }
+    },
+    {
+      "name": "Stop OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [330, 2120],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "no-error", "leftValue": "={{ $json.error ?? '' }}", "rightValue": "", "operator": { "type": "string", "operation": "empty", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Save opt-out",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [440, 2040],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "bookings",
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{ $json.id }}" }] },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "id"
+      }
+    },
+    {
+      "name": "Messages stopped",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [660, 2040],
+      "webhookId": "supamotors-messages-stopped",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "Done", "completionMessage": "You won't get any more messages about your visit.", "options": {} }
+    },
+    {
+      "name": "Stop problem",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [440, 2140],
+      "webhookId": "supamotors-stop-problem",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "Not stopped yet", "completionMessage": "={{ $json.error }}", "options": {} }
     },
     {
       "name": "Monday 8am",
@@ -623,7 +743,13 @@
     "Feedback OK?": { "main": [[{ "node": "Save feedback", "type": "main", "index": 0 }], [{ "node": "Feedback problem", "type": "main", "index": 0 }]] },
     "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }, { "node": "Feedback thanks", "type": "main", "index": 0 }]] },
     "Visits in next 24h": { "main": [[{ "node": "Write reminder", "type": "main", "index": 0 }]] },
-    "Write reminder": { "main": [[{ "node": "Send reminder", "type": "main", "index": 0 }]] },
+    "Write reminder": { "main": [[{ "node": "Reminder by WhatsApp?", "type": "main", "index": 0 }]] },
+    "Reminder by WhatsApp?": { "main": [[{ "node": "Send WhatsApp reminder", "type": "main", "index": 0 }], [{ "node": "Send reminder", "type": "main", "index": 0 }]] },
+    "Send WhatsApp reminder": { "main": [[{ "node": "Mark reminded", "type": "main", "index": 0 }], [{ "node": "Report failure", "type": "main", "index": 0 }]] },
+    "Stop messages form": { "main": [[{ "node": "Check stop", "type": "main", "index": 0 }]] },
+    "Check stop": { "main": [[{ "node": "Stop OK?", "type": "main", "index": 0 }]] },
+    "Stop OK?": { "main": [[{ "node": "Save opt-out", "type": "main", "index": 0 }], [{ "node": "Stop problem", "type": "main", "index": 0 }]] },
+    "Save opt-out": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }, { "node": "Messages stopped", "type": "main", "index": 0 }]] },
     "Send reminder": { "main": [[{ "node": "Mark reminded", "type": "main", "index": 0 }], [{ "node": "Report failure", "type": "main", "index": 0 }]] },
     "Not called after 2h": { "main": [[{ "node": "Write nudge", "type": "main", "index": 0 }]] },
     "Write nudge": { "main": [[{ "node": "Email sales", "type": "main", "index": 0 }]] },

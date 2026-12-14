@@ -19,7 +19,8 @@ create table public.bookings (
   feedback text,
   reminded_at timestamptz,        -- visit reminder sent
   nudged_at timestamptz,          -- sales told nobody had called yet
-  second_followup_at timestamptz  -- feedback reminder sent
+  second_followup_at timestamptz, -- feedback reminder sent
+  ip text                         -- sender's IP, only for the spam limit
 );
 
 -- No policies on purpose: the public (anon) key can read and write nothing.
@@ -34,5 +35,12 @@ create index bookings_new on public.bookings (created_at) where status = 'new';
 -- alter table public.bookings
 --   add column if not exists reminded_at timestamptz,
 --   add column if not exists nudged_at timestamptz,
---   add column if not exists second_followup_at timestamptz;
+--   add column if not exists second_followup_at timestamptz,
+--   add column if not exists ip text;
 -- create index if not exists bookings_new on public.bookings (created_at) where status = 'new';
+
+-- Privacy: a client asks you to delete their details (replace the email):
+-- delete from public.bookings where email = 'client@example.com';
+-- Then delete their rows from the Google Sheet too.
+-- IP addresses are only needed for 10 minutes. Clear older ones (n8n or pg_cron can run this daily):
+-- update public.bookings set ip = null where ip is not null and created_at < now() - interval '1 day';

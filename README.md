@@ -50,10 +50,10 @@ flowchart TD
   DB -. "every change copied by Sync to sheet" .-> SH
 
   subgraph S1["1. Intake: website form"]
-    W(["Website form<br/>POST /webhook/supamotors-booking"]) --> CB["Check booking<br/>trim, lowercase email, strip phone,<br/>bot trap, one email only,<br/>WhatsApp needs +country code"]
+    W(["Website form<br/>POST /webhook/supamotors-booking"]) --> CB["Check booking<br/>trim, lowercase email, strip phone,<br/>bot trap, one email only,<br/>WhatsApp needs +country code, note IP"]
     CB --> V{"Valid?"}
     V -- no --> ER["Show error<br/>400 + what to fix"]
-    V -- yes --> RL["Same person, last 10 min<br/>Repeat? lookup by email or phone"]
+    V -- yes --> RL["Same person, last 10 min<br/>Repeat? same email or phone,<br/>or 3+ from the same IP"]
     RL --> NR{"New request?"}
     NR -- "repeat: not saved again" --> TY
     NR -- yes --> SB["Save booking<br/>status = new"]
@@ -63,6 +63,7 @@ flowchart TD
 
   subgraph S0["Failure alerts"]
     RF["Report failure<br/>any failed email, WhatsApp or sheet copy"] --> AW(["Failure alert workflow<br/>error-workflow.json"])
+    AW --> AP["Push alert<br/>phone notification via ntfy, no email needed"]
     AW --> AM["Alert dealership<br/>to manager@: step, error, link to the run"]
   end
   ED -. "if it fails" .-> RF
@@ -82,7 +83,7 @@ flowchart TD
   subgraph S3["3. Follow-up, only with consent"]
     EH(["Every hour"]) --> DF["Due for follow-up<br/>confirmed or sorted by phone,<br/>no answer yet, over 3h ago"]
     DF --> WM{"Write message<br/>which stage?"}
-    WM -- "1: 3h after visit" --> M1["Did you find what you were looking for?<br/>feedback link + inventory link"]
+    WM -- "1: 3h after visit" --> M1["Did you find what you were looking for?<br/>feedback, inventory + stop links"]
     WM -- "2: 3 days later, no answer" --> M2["Still looking for the right car?<br/>last message"]
     M1 --> WA{"WhatsApp?"}
     M2 --> WA
@@ -103,7 +104,17 @@ flowchart TD
 
   subgraph S5["5. Visit reminder"]
     VN["Visits in next 24h<br/>confirmed, not reminded"] --> WR["Write reminder<br/>day + time in dealership timezone"]
-    WR --> SR["Send reminder<br/>email to client"] --> MR["Mark reminded<br/>reminded_at"]
+    WR --> RW{"Reminder by<br/>WhatsApp?"}
+    RW -- yes --> SWR["Send WhatsApp reminder<br/>approved template"] --> MR["Mark reminded<br/>reminded_at"]
+    RW -- no --> SR["Send reminder<br/>email to client"] --> MR
+  end
+
+  subgraph S8["8. Stop messages"]
+    SM(["Stop messages form<br/>/form/stop-messages?id=..."]) --> CS["Check stop<br/>valid link"]
+    CS --> OK8{"Stop OK?"}
+    OK8 -- no --> SP["Stop problem<br/>page explains the link issue"]
+    OK8 -- yes --> SO["Save opt-out<br/>consent = false"]
+    SO --> MS["Messages stopped<br/>confirmation page"]
   end
 
   subgraph S6["6. Uncalled leads"]
@@ -122,6 +133,8 @@ flowchart TD
   UB --> DB
   M1 -. "feedback link" .-> FF
   M2 -. "feedback link" .-> FF
+  M1 -. "stop link" .-> SM
+  SO --> DB
   ES -. "staff phone the client" .-> CO
   EH --> VN
   EH --> NC
@@ -164,19 +177,24 @@ stateDiagram-v2
 | 2. Call | Staff call the client and click the link in the email to record the outcome. For a visit they also enter the date and time. |
 | 3. Follow-up | Three hours after the visit (or after a call that sorted it out), the client gets a message by email or WhatsApp, whichever they chose. It asks whether they found what they were looking for and links to the inventory. If they haven't answered after 3 days, they get one reminder, and that is the last message. This happens only if they ticked consent. |
 | 4. Feedback | Their answer is saved to Supabase and the sheet. |
-| 5. Visit reminder | Within 24 hours of a confirmed visit, the client gets one email with the day, time and car, so fewer people miss their visit. |
+| 5. Visit reminder | Within 24 hours of a confirmed visit, the client gets one email or WhatsApp (whichever they chose) with the day and time, so fewer people miss their visit. |
 | 6. Uncalled leads | Every hour during sales hours, any booking or enquiry nobody has called for 2 hours goes to sales in a single email, with a link to record each call. Each lead is flagged once. |
 | 7. Weekly report | Monday 8am, the manager gets the week's leads, how many were called, visits booked, visits avoided by phone, cancellations and what clients said. |
+| 8. Stop messages | Every follow-up ends with a link to stop messages. The client confirms on a one-question page, and consent is switched off. It is a page, not a one-click link, because email scanners open links on their own. |
 
 ## Setup
 
 1. **Supabase:** run `schema.sql` in the SQL editor. If you already ran the first version, run only the `alter table` lines at the bottom of it. In n8n, add a Supabase credential using the **secret** (service role) key.
-2. **Google Sheets:** make a sheet with a tab called `Bookings`. Put these headers in row 1: `id, created_at, type, name, email, phone, vehicle, message, preferred_at, contact_by, consent, status, appointment_at, call_notes, followed_up_at, found, feedback, reminded_at, nudged_at, second_followup_at`. Paste its URL into **Sync to sheet**.
+2. **Google Sheets:** make a sheet with a tab called `Bookings`. Put these headers in row 1: `id, created_at, type, name, email, phone, vehicle, message, preferred_at, contact_by, consent, status, appointment_at, call_notes, followed_up_at, found, feedback, reminded_at, nudged_at, second_followup_at, ip`. Paste its URL into **Sync to sheet**.
 3. **Email:** add an SMTP credential to every email node (**Email dealership**, **Send email**, **Send reminder**, **Email sales**, **Email report**), and change the `@supamotors.example` addresses. The weekly report goes to `manager@`.
-4. **WhatsApp:** in Meta Business, get two templates approved, each with 3 variables (first name, feedback link, inventory link): `visit_feedback` for the first message and `visit_feedback_reminder` for the reminder. Set **Phone number ID** on **Send WhatsApp**. If you skip WhatsApp, remove the WhatsApp option from your website form.
+4. **WhatsApp:** in Meta Business, get three templates approved:
+   - `visit_feedback` (first follow-up) and `visit_feedback_reminder` (last follow-up), each with 4 variables: first name, feedback link, inventory link, stop link.
+   - `visit_reminder` (the day before a visit), with 3 variables: first name, day and time, dealership phone.
+
+   Set **Phone number ID** on **Send WhatsApp** and **Send WhatsApp reminder**. If you skip WhatsApp, remove the WhatsApp option from your website form.
 5. **Staff form:** add a Basic Auth credential to **Call outcome form**.
-6. **Links:** replace `YOUR-N8N-DOMAIN` (in **Email dealership**, **Write message** and **Write nudge**), `/thanks` and `/inventory` with your real addresses, and the dealership phone number in **Write reminder**.
-7. **Failure alerts:** import `error-workflow.json`, add the SMTP credential to **Alert dealership**, and publish it. Then in the main workflow's settings, set **Error workflow** to "SupaMotors - Failure alert".
+6. **Links:** replace `YOUR-N8N-DOMAIN` (in **Email dealership**, **Write message** (two links) and **Write nudge**), `/thanks` and `/inventory` with your real addresses, and the dealership phone number in **Write reminder**.
+7. **Failure alerts:** import `error-workflow.json` and add the SMTP credential to **Alert dealership**. For the phone alert, install the free ntfy app on the manager's phone, subscribe to a long random topic name (anyone who knows the name can read it), and put that name in place of `YOUR-SECRET-TOPIC` in **Push alert**. Publish it. Then in the main workflow's settings, set **Error workflow** to "SupaMotors - Failure alert".
 8. **Sales hours:** the uncalled-lead email only goes out Monday to Saturday, 8:00–18:00. Change `OPEN_DAYS`, `OPEN_HOUR` and `CLOSE_HOUR` at the top of **Write nudge** to match the dealership.
 9. Set the workflow timezone to the dealership's own (Workflow settings), then publish the workflow.
 
@@ -204,12 +222,18 @@ The hidden `website` field is a bot trap. Leave it in.
 
 ## Before real clients use it
 
-- **Spam:** the form skips bots with a hidden field, and anyone who has sent a request from the same email or phone in the last 10 minutes. Someone using a new email and phone each time still gets through, so put the webhook behind a Cloudflare rate-limiting rule (free plan) before you advertise the site.
-- **Failure alerts use the same email account:** if the SMTP account itself is down, the alert can't be sent either. The booking is still safe in Supabase, and every failed run is listed in n8n under Executions.
-- **Follow-up stops at two:** each booking gets at most one feedback message and one reminder.
-- **Visit reminders are email only:** WhatsApp would need a third approved template.
-- **Privacy:** check the privacy law where you operate before messaging clients.
+What the workflow already handles:
+
+- **Spam:** a hidden field catches simple bots. In any 10 minutes it saves one request per email or phone, and at most 3 per IP address, so changing the email and phone doesn't get past it. A large attack spread over many IP addresses still needs a Cloudflare rate-limiting rule (free plan) in front of the webhook.
+- **Failure alerts:** they go to the manager's phone through ntfy as well as by email, so you still hear about it when the email account is the thing that broke. Every failed run is also listed in n8n under Executions.
+- **Opt-out:** every follow-up has a link to stop messages, and clients only get them if they ticked consent. Each booking gets at most two: one feedback message and one reminder.
+
+What is still up to you:
+
+- **Privacy law:** check the rules where you operate. Say on the form what you collect and why, and link your privacy policy next to the consent box.
+- **Deleting a client's data:** when someone asks, run the `delete` line at the bottom of `schema.sql`, then delete their rows from the Google Sheet.
+- **IP addresses:** they are only needed for 10 minutes. Schedule the `update ... set ip = null` line in `schema.sql` to run daily (Supabase's pg_cron), and delete the `ip` column from the sheet if you don't want it there.
 
 ## Check
 
-`node check.js` tests the form checks, call outcomes, both follow-ups, feedback, visit reminders, uncalled-lead nudges and the weekly report. The whole workflow was also run end to end on n8n 2.50.9, against a local Supabase and mail stand-in.
+`node check.js` tests the form checks, the email, phone and IP limits, call outcomes, both follow-ups, feedback, the stop link, email and WhatsApp visit reminders, uncalled-lead nudges, the weekly report and the failure alerts. The new parts (IP limit, stop page, WhatsApp reminder, push alert) are checked by `check.js` only; the rest of the workflow was also run end to end on n8n 2.50.9, against a local Supabase and mail stand-in.

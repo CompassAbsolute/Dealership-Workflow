@@ -36,6 +36,10 @@ assert.strictEqual(err({ phone: '021 123 4567', contact_by: 'email' }), '');
 assert.match(err({ preferred_at: '' }), /preferred/);
 assert.strictEqual(err({ type: 'enquiry', preferred_at: '' }), '');
 assert.strictEqual(run('Check booking', { body: { ...form, consent: undefined } })[0].consent, false);
+// IP: Cloudflare's header wins; otherwise the last proxy entry, since the first can be faked
+assert.strictEqual(run('Check booking', { body: form, headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '9.9.9.9' } })[0].ip, '1.1.1.1');
+assert.strictEqual(run('Check booking', { body: form, headers: { 'x-forwarded-for': '6.6.6.6, 2.2.2.2' } })[0].ip, '2.2.2.2');
+assert.strictEqual(row.ip, '');
 
 // 2. Call outcome
 const outcome = (o) => run('Check outcome', { id: ID, outcome: 'Appointment confirmed', date: '2026-12-20', time: '9:30', ...o })[0];
@@ -55,6 +59,8 @@ const [msg] = due({});
 assert.deepStrictEqual([msg.first, msg.whatsapp], ['Ann', '64211234567']);
 assert.match(msg.text, new RegExp(`feedback\\?id=${ID}`));
 assert.match(msg.text, /inventory/);
+assert.match(msg.text, new RegExp(`stop-messages\\?id=${ID}`), 'every follow-up has a stop link');
+assert.strictEqual(msg.stop, `https://YOUR-N8N-DOMAIN/form/stop-messages?id=${ID}`);
 assert.strictEqual(due({ consent: false }).length, 0);
 assert.strictEqual(due({ followed_up_at: ago(1) }).length, 0, 'never twice');
 assert.strictEqual(due({ appointment_at: new Date(Date.now() + 3600000).toISOString() }).length, 0, 'not before the visit');
@@ -83,6 +89,9 @@ for (const [check, ok, bad] of [['Check outcome', 'Outcome OK?', 'Outcome proble
 const soon = (h) => new Date(Date.now() + h * 3600000).toISOString();
 const remind = (o) => run('Write reminder', { id: ID, name: 'Ann Lee', email: 'ann@example.com', vehicle: '2022 Corolla', status: 'confirmed', appointment_at: soon(20), reminded_at: null, ...o });
 assert.match(remind()[0].text, /Hi Ann,[\s\S]*Corolla[\s\S]*Call us/);
+const [wr] = remind({ contact_by: 'whatsapp', phone: '+64211234567' });
+assert.deepStrictEqual([wr.contact_by, wr.whatsapp, wr.first, wr.template], ['whatsapp', '64211234567', 'Ann', 'visit_reminder|en']);
+assert.deepStrictEqual(wf.connections['Reminder by WhatsApp?'].main.map((o) => o[0].node), ['Send WhatsApp reminder', 'Send reminder']);
 assert.strictEqual(remind({ appointment_at: soon(30) }).length, 0, 'too early');
 assert.strictEqual(remind({ appointment_at: ago(1) }).length, 0, 'visit passed');
 assert.strictEqual(remind({ reminded_at: ago(1) }).length, 0, 'once');
@@ -112,6 +121,17 @@ assert.strictEqual(repeat({ id: ID, email: 'ann@example.com', phone: '+640000000
 assert.strictEqual(repeat({ id: ID, email: 'x@y.com', phone: '+64211234567', created_at: ago(0.05) }), true, 'same phone');
 assert.strictEqual(repeat({ id: ID, email: 'ann@example.com', phone: '+64211234567', created_at: ago(1) }), false, 'over 10 minutes ago');
 assert.strictEqual(repeat({ id: ID, email: 'x@y.com', phone: '+640000000', created_at: ago(0.05) }), false, 'someone else');
+// same IP: up to 3 different people in 10 minutes, then blocked
+const repeatIp = (n, ip = '1.1.1.1') => runWith({ 'Check booking': { ...newRow, ip } }, 'Repeat?',
+  ...Array.from({ length: n }, (_, i) => ({ id: ID, email: `p${i}@y.com`, phone: `+6400000${i}`, ip: '1.1.1.1', created_at: ago(0.05) })))[0].repeat;
+assert.strictEqual(repeatIp(2), false, '2 from same IP is fine');
+assert.strictEqual(repeatIp(3), true, '4th from same IP is blocked');
+assert.strictEqual(repeatIp(5, ''), false, 'unknown IP never blocks');
+
+// 8. Stop messages
+assert.deepStrictEqual(run('Check stop', { id: ID, stop: 'Yes, stop' })[0], { id: ID, consent: false });
+assert.match(run('Check stop', { id: 'x' })[0].error, /not complete/);
+assert.strictEqual(wf.connections['Stop OK?'].main[1][0].node, 'Stop problem');
 
 // Failures: every step that can fail quietly routes its error output to Report failure
 for (const n of wf.nodes.filter((x) => x.onError === 'continueErrorOutput' && !/^Check /.test(x.name))) {
@@ -120,6 +140,11 @@ for (const n of wf.nodes.filter((x) => x.onError === 'continueErrorOutput' && !/
 assert(!wf.nodes.some((n) => n.onError === 'continueRegularOutput'), 'no step swallows its errors');
 const ew = require('./error-workflow.json');
 assert(ew.nodes.some((n) => n.type === 'n8n-nodes-base.errorTrigger'));
+// alerts don't depend on email alone: the push goes out first and its failure never blocks the email
+const push = ew.nodes.find((n) => n.name === 'Push alert');
+assert(push && push.onError === 'continueRegularOutput' && /ntfy/.test(push.parameters.url));
+assert.deepStrictEqual(ew.connections['Write alert'].main[0].map((c) => c.node), ['Push alert', 'Alert dealership']);
+assert(push.position[1] < ew.nodes.find((n) => n.name === 'Alert dealership').position[1], 'push runs first');
 
 // 7. Weekly report
 const [rep] = run('Write report',

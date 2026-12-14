@@ -6,7 +6,7 @@
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [-40, -160],
-      "parameters": { "content": "## Failure alert\nRuns when any step of the main workflow fails, and emails the dealership which step, why, and a link to the run.\nSelect this workflow in the main workflow's settings under Error workflow.", "width": 720, "height": 320 }
+      "parameters": { "content": "## Failure alert\nRuns when any step of the main workflow fails, and tells the manager which step, why, and a link to the run: a phone push (ntfy) and an email.\nSelect this workflow in the main workflow's settings under Error workflow.", "width": 720, "height": 320 }
     },
     {
       "name": "When the main workflow fails",
@@ -22,6 +22,25 @@
       "position": [220, 0],
       "parameters": {
         "jsCode": "const e = $input.first().json;\nconst ex = e.execution ?? {};\nconst step = ex.lastNodeExecuted ?? e.trigger?.node?.name ?? 'unknown step';\nconst why = ex.error?.message ?? e.trigger?.error?.message ?? 'no details';\nreturn [{ json: {\n  subject: `SupaMotors automation failed: ${step}`,\n  text: [\n    `A step in \"${e.workflow?.name ?? 'the workflow'}\" failed, so something may not have been sent or saved.`,\n    '',\n    `Step: ${step}`,\n    `Error: ${why}`,\n    `When: ${new Date().toISOString()}`,\n    ex.url ? `Open the run: ${ex.url}` : 'Open n8n > Executions to see the run.',\n    '',\n    'Bookings are saved in Supabase before any email goes out, so no client details are lost. Check the run, fix the cause, and contact any client who missed a message.',\n  ].join('\\n'),\n} }];"
+      }
+    },
+    {
+      "name": "Push alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, -140],
+      "onError": "continueRegularOutput",
+      "notes": "Runs first and needs no email account, so the alert still arrives when email is what broke.",
+      "parameters": {
+        "method": "POST",
+        "url": "https://ntfy.sh/YOUR-SECRET-TOPIC",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Title", "value": "={{ $json.subject }}" }, { "name": "Priority", "value": "high" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "text/plain",
+        "body": "={{ $json.text }}",
+        "options": {}
       }
     },
     {
@@ -41,7 +60,7 @@
   ],
   "connections": {
     "When the main workflow fails": { "main": [[{ "node": "Write alert", "type": "main", "index": 0 }]] },
-    "Write alert": { "main": [[{ "node": "Alert dealership", "type": "main", "index": 0 }]] }
+    "Write alert": { "main": [[{ "node": "Push alert", "type": "main", "index": 0 }, { "node": "Alert dealership", "type": "main", "index": 0 }]] }
   },
   "settings": { "executionOrder": "v1" }
 }
