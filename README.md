@@ -2,26 +2,108 @@
 
 An n8n workflow for SupaMotors, a fictional dealership. Calling clients first sorts out what can be handled on the phone, so the dealership has fewer in-person appointments.
 
+## How it works
+
+Each box is an n8n node, named as it appears in `workflow.json`. Every stage reads and writes the `bookings` table in Supabase, and every change is copied to the Google Sheet.
+
 ```mermaid
-flowchart LR
-  W[Website booking or enquiry] --> C{Valid?}
-  C -- no --> E[Error message]
-  C -- yes --> S[(Supabase)]
-  S --> G[Google Sheet]
-  S --> M[Email dealership]
-  M --> T[Thank-you page]
-  M -.-> P[Staff call the client]
-  P --> O[Call outcome form]
-  O -->|confirmed / sorted on phone / cancelled| S
-  H[Every hour] --> D{Visit or call over 3h ago?}
-  D -->|consent given| F[Email or WhatsApp: feedback link + inventory link]
-  F -->|no answer after 3 days| F2[One reminder]
-  F --> FB[Feedback form] --> S
-  F2 --> FB
-  H --> R{Visit in next 24h?} --> RM[Reminder email to client]
-  H --> N{Not called after 2h?} --> NS[One email to sales listing them]
-  WK[Monday 8am] --> RP[Weekly report to manager]
+flowchart TD
+  DB[("Supabase: bookings")]
+  SH[["Google Sheet: Bookings tab"]]
+  DB -. "every change copied by Sync to sheet" .-> SH
+
+  subgraph S1["1. Intake: website form"]
+    W(["Website form<br/>POST /webhook/supamotors-booking"]) --> CB["Check booking<br/>trim, lowercase email, strip phone,<br/>bot trap, one email only,<br/>WhatsApp needs +country code"]
+    CB --> V{"Valid?"}
+    V -- no --> ER["Show error<br/>400 + what to fix"]
+    V -- yes --> SB["Save booking<br/>status = new"]
+    SB --> ED["Email dealership<br/>to sales@ with call-outcome link"]
+    ED --> TY["Thank-you page<br/>redirect to /thanks"]
+  end
+
+  subgraph S2["2. Staff call the client"]
+    CO(["Call outcome form<br/>/form/call-outcome, staff login"]) --> CK["Check outcome<br/>valid booking ID, date + time"]
+    CK --> UB["Update booking"]
+    UB --> ST{"Outcome"}
+    ST -- "Appointment confirmed" --> S_C["status = confirmed<br/>appointment_at = visit time"]
+    ST -- "Sorted on the phone" --> S_P["status = resolved_by_phone<br/>appointment_at = now"]
+    ST -- "Cancelled or no answer" --> S_X["status = cancelled<br/>no more messages"]
+  end
+
+  subgraph S3["3. Follow-up, only with consent"]
+    EH(["Every hour"]) --> DF["Due for follow-up<br/>confirmed or sorted by phone,<br/>no answer yet, over 3h ago"]
+    DF --> WM{"Write message<br/>which stage?"}
+    WM -- "1: 3h after visit" --> M1["Did you find what you were looking for?<br/>feedback link + inventory link"]
+    WM -- "2: 3 days later, no answer" --> M2["Still looking for the right car?<br/>last message"]
+    M1 --> WA{"WhatsApp?"}
+    M2 --> WA
+    WA -- yes --> SW["Send WhatsApp<br/>approved template"]
+    WA -- no --> SE["Send email"]
+    SW --> STP["Stamp"] 
+    SE --> STP
+    STP --> MF["Mark followed up<br/>followed_up_at or second_followup_at"]
+  end
+
+  subgraph S4["4. Client feedback"]
+    FF(["Feedback form<br/>/form/feedback?id=..."]) --> CF["Check feedback<br/>yes / partly / no + comment"]
+    CF --> SF["Save feedback<br/>found, feedback"]
+  end
+
+  subgraph S5["5. Visit reminder"]
+    VN["Visits in next 24h<br/>confirmed, not reminded"] --> WR["Write reminder<br/>day + time in dealership timezone"]
+    WR --> SR["Send reminder<br/>email to client"] --> MR["Mark reminded<br/>reminded_at"]
+  end
+
+  subgraph S6["6. Uncalled leads"]
+    NC["Not called after 2h<br/>status still new, not nudged"] --> WN["Write nudge<br/>one list for all of them"]
+    WN --> ES["Email sales<br/>name, phone, car, hours waiting,<br/>link to record the call"] --> MN["Mark nudged<br/>nudged_at"]
+  end
+
+  subgraph S7["7. Weekly report"]
+    MO(["Monday 8am"]) --> L7["Last 7 days<br/>leads created this week"]
+    L7 --> WRP["Write report<br/>leads, called, visits, sorted by phone,<br/>cancelled, feedback + comments"]
+    WRP --> ER2["Email report<br/>to manager@"]
+  end
+
+  SB --> DB
+  ED -. "staff phone the client" .-> CO
+  UB --> DB
+  M1 -. "feedback link" .-> FF
+  M2 -. "feedback link" .-> FF
+  ES -. "staff phone the client" .-> CO
+  EH --> VN
+  EH --> NC
+  MF --> DB
+  SF --> DB
+  MR --> DB
+  MN --> DB
+  DB -.-> DF
+  DB -.-> VN
+  DB -.-> NC
+  DB -.-> L7
 ```
+
+### Booking status
+
+```mermaid
+stateDiagram-v2
+  [*] --> new: website form
+  new --> confirmed: call - visit booked
+  new --> resolved_by_phone: call - sorted, no visit needed
+  new --> cancelled: call - cancelled or no answer
+  new --> new: 2h with no call, sales emailed once
+  confirmed --> confirmed: 24h before, reminder email
+  confirmed --> followed_up: 3h after visit, feedback message
+  resolved_by_phone --> followed_up: 3h after call, feedback message
+  followed_up --> answered: client answers
+  followed_up --> reminded: 3 days, no answer, one reminder
+  reminded --> answered: client answers
+  reminded --> [*]: no more messages
+  answered --> [*]
+  cancelled --> [*]
+```
+
+`followed_up`, `reminded` and `answered` are not `status` values. They are the `followed_up_at`, `second_followup_at` and `found` columns being filled in.
 
 | Step | What happens |
 |---|---|
