@@ -161,7 +161,7 @@
       "typeVersion": 2,
       "position": [220, 340],
       "parameters": {
-        "jsCode": "const f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('The booking ID is not valid');\nconst status = { 'Appointment confirmed': 'confirmed', 'Sorted on the phone, no visit needed': 'resolved_by_phone', 'Cancelled or no answer': 'cancelled' }[f.outcome];\nif (!status) throw new Error('Pick an outcome');\n\nlet appointment_at = null;\nif (status === 'confirmed') {\n  const time = String(f.time ?? '').trim();\n  if (!/^([01]?\\d|2[0-3]):[0-5]\\d$/.test(time)) throw new Error('Enter the time like 14:30');\n  // read in the workflow's timezone, stored as UTC\n  const at = DateTime.fromISO(`${f.date}T${time.padStart(5, '0')}`);\n  if (!f.date || !at.isValid) throw new Error('Pick the appointment date');\n  appointment_at = at.toUTC().toISO();\n}\n// sorted on the phone: the call itself is the visit, so follow-up timing starts now\nif (status === 'resolved_by_phone') appointment_at = DateTime.now().toUTC().toISO();\n\nreturn [{ json: { id, status, appointment_at, call_notes: String(f.notes ?? '').trim().slice(0, 2000) } }];"
+        "jsCode": "// problems come back as { error } so the form can show staff what to fix\ntry {\nconst f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('The booking ID is not valid. Copy it from the booking email.');\nconst status = { 'Appointment confirmed': 'confirmed', 'Sorted on the phone, no visit needed': 'resolved_by_phone', 'Cancelled or no answer': 'cancelled' }[f.outcome];\nif (!status) throw new Error('Pick an outcome');\n\nlet appointment_at = null;\nif (status === 'confirmed') {\n  const time = String(f.time ?? '').trim();\n  if (!/^([01]?\\d|2[0-3]):[0-5]\\d$/.test(time)) throw new Error('Enter the time like 14:30');\n  // read in the workflow's timezone, stored as UTC\n  const at = DateTime.fromISO(`${f.date}T${time.padStart(5, '0')}`);\n  if (!f.date || !at.isValid) throw new Error('Pick the appointment date');\n  appointment_at = at.toUTC().toISO();\n}\n// sorted on the phone: the call itself is the visit, so follow-up timing starts now\nif (status === 'resolved_by_phone') appointment_at = DateTime.now().toUTC().toISO();\n\nreturn [{ json: { id, status, appointment_at, call_notes: String(f.notes ?? '').trim().slice(0, 2000) } }];\n} catch (e) {\n  return [{ json: { error: e.message } }];\n}"
       }
     },
     {
@@ -315,7 +315,7 @@
       "typeVersion": 2,
       "position": [220, 1000],
       "parameters": {
-        "jsCode": "const f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('This feedback link is not valid');\nconst found = { Yes: 'yes', Partly: 'partly', No: 'no' }[f.found];\nif (!found) throw new Error('Pick an answer');\nreturn [{ json: { id, found, feedback: String(f.feedback ?? '').trim().slice(0, 2000) } }];"
+        "jsCode": "// problems come back as { error } so the form can show the client what went wrong\ntry {\nconst f = $input.first().json;\nconst id = String(f.id ?? '').trim();\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('This feedback link is not complete. Open it again from your email or message.');\nconst found = { Yes: 'yes', Partly: 'partly', No: 'no' }[f.found];\nif (!found) throw new Error('Pick an answer');\nreturn [{ json: { id, found, feedback: String(f.feedback ?? '').trim().slice(0, 2000) } }];\n} catch (e) {\n  return [{ json: { error: e.message } }];\n}"
       }
     },
     {
@@ -333,6 +333,66 @@
         "dataToSend": "autoMapInputData",
         "inputsToIgnore": "id"
       }
+    },
+    {
+      "name": "Outcome OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [330, 420],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "no-error", "leftValue": "={{ $json.error ?? '' }}", "rightValue": "", "operator": { "type": "string", "operation": "empty", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Outcome saved",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [660, 420],
+      "webhookId": "supamotors-outcome-saved",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "Saved", "completionMessage": "The call outcome is recorded.", "options": {} }
+    },
+    {
+      "name": "Outcome problem",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [440, 440],
+      "webhookId": "supamotors-outcome-problem",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "Not saved", "completionMessage": "={{ $json.error }} Go back and try again.", "options": {} }
+    },
+    {
+      "name": "Feedback OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [330, 1080],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "id": "no-error", "leftValue": "={{ $json.error ?? '' }}", "rightValue": "", "operator": { "type": "string", "operation": "empty", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Feedback thanks",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [660, 1080],
+      "webhookId": "supamotors-feedback-thanks",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "Thank you", "completionMessage": "Your answer helps us look after the next person who walks in.", "options": {} }
+    },
+    {
+      "name": "Feedback problem",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [440, 1100],
+      "webhookId": "supamotors-feedback-problem",
+      "parameters": { "operation": "completion", "respondWith": "text", "completionTitle": "We couldn't save that", "completionMessage": "={{ $json.error }}", "options": {} }
     },
     {
       "name": "Visits in next 24h",
@@ -495,8 +555,9 @@
     "Save booking": { "main": [[{ "node": "Email dealership", "type": "main", "index": 0 }, { "node": "Sync to sheet", "type": "main", "index": 0 }]] },
     "Email dealership": { "main": [[{ "node": "Thank-you page", "type": "main", "index": 0 }]] },
     "Call outcome form": { "main": [[{ "node": "Check outcome", "type": "main", "index": 0 }]] },
-    "Check outcome": { "main": [[{ "node": "Update booking", "type": "main", "index": 0 }]] },
-    "Update booking": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Check outcome": { "main": [[{ "node": "Outcome OK?", "type": "main", "index": 0 }]] },
+    "Outcome OK?": { "main": [[{ "node": "Update booking", "type": "main", "index": 0 }], [{ "node": "Outcome problem", "type": "main", "index": 0 }]] },
+    "Update booking": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }, { "node": "Outcome saved", "type": "main", "index": 0 }]] },
     "Every hour": { "main": [[{ "node": "Due for follow-up", "type": "main", "index": 0 }, { "node": "Visits in next 24h", "type": "main", "index": 0 }, { "node": "Not called after 2h", "type": "main", "index": 0 }]] },
     "Due for follow-up": { "main": [[{ "node": "Write message", "type": "main", "index": 0 }]] },
     "Write message": { "main": [[{ "node": "WhatsApp?", "type": "main", "index": 0 }]] },
@@ -506,8 +567,9 @@
     "Stamp": { "main": [[{ "node": "Mark followed up", "type": "main", "index": 0 }]] },
     "Mark followed up": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
     "Feedback form": { "main": [[{ "node": "Check feedback", "type": "main", "index": 0 }]] },
-    "Check feedback": { "main": [[{ "node": "Save feedback", "type": "main", "index": 0 }]] },
-    "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }]] },
+    "Check feedback": { "main": [[{ "node": "Feedback OK?", "type": "main", "index": 0 }]] },
+    "Feedback OK?": { "main": [[{ "node": "Save feedback", "type": "main", "index": 0 }], [{ "node": "Feedback problem", "type": "main", "index": 0 }]] },
+    "Save feedback": { "main": [[{ "node": "Sync to sheet", "type": "main", "index": 0 }, { "node": "Feedback thanks", "type": "main", "index": 0 }]] },
     "Visits in next 24h": { "main": [[{ "node": "Write reminder", "type": "main", "index": 0 }]] },
     "Write reminder": { "main": [[{ "node": "Send reminder", "type": "main", "index": 0 }]] },
     "Send reminder": { "main": [[{ "node": "Mark reminded", "type": "main", "index": 0 }], []] },

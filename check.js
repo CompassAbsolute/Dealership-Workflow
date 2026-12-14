@@ -38,9 +38,11 @@ const outcome = (o) => run('Check outcome', { id: ID, outcome: 'Appointment conf
 assert.strictEqual(outcome().appointment_at, new Date('2026-12-20T09:30').toISOString());
 assert.strictEqual(outcome({ outcome: 'Cancelled or no answer' }).appointment_at, null);
 assert(Date.now() - Date.parse(outcome({ outcome: 'Sorted on the phone, no visit needed' }).appointment_at) < 5000);
-assert.throws(() => outcome({ time: '25:00' }), /time/);
-assert.throws(() => outcome({ date: '' }), /date/);
-assert.throws(() => outcome({ id: 'nope' }), /not valid/);
+// bad input comes back as a message for the form page, never a crash
+assert.match(outcome({ time: '25:00' }).error, /time like 14:30/);
+assert.match(outcome({ date: '' }).error, /date/);
+assert.match(outcome({ id: 'nope' }).error, /booking ID is not valid/);
+assert.strictEqual(outcome().error, undefined);
 
 // 3. Follow-up
 const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
@@ -65,8 +67,13 @@ assert.strictEqual(due({ followed_up_at: ago(73), second_followup_at: ago(1) }).
 
 // 4. Feedback
 assert.deepStrictEqual(run('Check feedback', { id: ID, found: 'Partly', feedback: ' ok ' })[0], { id: ID, found: 'partly', feedback: 'ok' });
-assert.throws(() => run('Check feedback', { id: ID, found: 'Maybe' }), /answer/);
-assert.throws(() => run('Check feedback', { id: '', found: 'Yes' }), /not valid/);
+assert.match(run('Check feedback', { id: ID, found: 'Maybe' })[0].error, /answer/);
+assert.match(run('Check feedback', { id: '', found: 'Yes' })[0].error, /link is not complete/);
+// every error path has a page to land on
+for (const [check, ok, bad] of [['Check outcome', 'Outcome OK?', 'Outcome problem'], ['Check feedback', 'Feedback OK?', 'Feedback problem']]) {
+  assert.strictEqual(wf.connections[check].main[0][0].node, ok);
+  assert.strictEqual(wf.connections[ok].main[1][0].node, bad);
+}
 
 // 5. Visit reminder
 const soon = (h) => new Date(Date.now() + h * 3600000).toISOString();

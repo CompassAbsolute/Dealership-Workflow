@@ -25,7 +25,10 @@ flowchart TD
 
   subgraph S2["2. Staff call the client"]
     CO(["Call outcome form<br/>/form/call-outcome, staff login"]) --> CK["Check outcome<br/>valid booking ID, date + time"]
-    CK --> UB["Update booking"]
+    CK --> OK2{"Outcome OK?"}
+    OK2 -- no --> OP["Outcome problem<br/>page says what to fix"]
+    OK2 -- yes --> UB["Update booking"]
+    UB --> OS["Outcome saved<br/>confirmation page"]
     UB --> ST{"Outcome"}
     ST -- "Appointment confirmed" --> S_C["status = confirmed<br/>appointment_at = visit time"]
     ST -- "Sorted on the phone" --> S_P["status = resolved_by_phone<br/>appointment_at = now"]
@@ -48,7 +51,10 @@ flowchart TD
 
   subgraph S4["4. Client feedback"]
     FF(["Feedback form<br/>/form/feedback?id=..."]) --> CF["Check feedback<br/>yes / partly / no + comment"]
-    CF --> SF["Save feedback<br/>found, feedback"]
+    CF --> OK4{"Feedback OK?"}
+    OK4 -- no --> FP["Feedback problem<br/>page explains the link issue"]
+    OK4 -- yes --> SF["Save feedback<br/>found, feedback"]
+    SF --> FT["Feedback thanks<br/>thank-you page"]
   end
 
   subgraph S5["5. Visit reminder"]
