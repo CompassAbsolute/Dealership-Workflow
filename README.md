@@ -2,13 +2,48 @@
 
 An n8n workflow for SupaMotors, a fictional dealership. Calling clients first sorts out what can be handled on the phone, so the dealership has fewer in-person appointments.
 
-## How it works
+## At a glance
+
+```mermaid
+%% file: overview
+flowchart LR
+  A["Client books online"] --> B["Staff call<br/>within 2 hours"]
+  B -->|visit booked| C["Reminder<br/>the day before"]
+  B -->|sorted on the phone| D["Follow-up<br/>3 hours after"]
+  C --> D
+  D --> E["Client feedback"]
+  N["Alert sales if<br/>nobody has called"] -.-> B
+  E --> R["Monday report<br/>to the manager"]
+  A ~~~ N
+  A -.- r1(["fewer showroom visits"])
+  N -.- r2(["no lead goes cold"])
+  C -.- r3(["fewer no-shows"])
+  E -.- r4(["know what buyers want"])
+```
+
+Everything is saved to Supabase and copied to a Google Sheet.
+
+### One client's journey
+
+```mermaid
+%% file: timeline
+timeline
+  Day 0 : Books online : Dealership emailed
+  Within 2 hours : Staff call : Sorted on the phone or visit booked
+  Day before visit : Reminder email
+  3 hours after : Feedback message with inventory link
+  3 days later : One last nudge if no answer
+  Monday : Shows up in the weekly report
+```
+
+## How it works in detail
 
 Each box is an n8n node, named as it appears in `workflow.json`. Every stage reads and writes the `bookings` table in Supabase, and every change is copied to the Google Sheet.
 
-For slides, use the black-background exports: [workflow-diagram.png](diagrams/workflow-diagram.png) and [booking-status.png](diagrams/booking-status.png). There are SVG versions in `diagrams/` too, which stay sharp at any size.
+For slides, use the black-background exports in `diagrams/`: [overview](diagrams/overview.png), [timeline](diagrams/timeline.png), [full workflow](diagrams/workflow-diagram.png) and [booking status](diagrams/booking-status.png). Each also comes as an SVG, which stays sharp at any size.
 
 ```mermaid
+%% file: workflow-diagram
 flowchart TD
   DB[("Supabase: bookings")]
   SH[["Google Sheet: Bookings tab"]]
@@ -94,6 +129,7 @@ flowchart TD
 ### Booking status
 
 ```mermaid
+%% file: booking-status
 stateDiagram-v2
   [*] --> new: website form
   new --> confirmed: call - visit booked
