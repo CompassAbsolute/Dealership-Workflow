@@ -6,6 +6,8 @@ An n8n workflow for SupaMotors, a fictional dealership. Calling clients first so
 
 Each box is an n8n node, named as it appears in `workflow.json`. Every stage reads and writes the `bookings` table in Supabase, and every change is copied to the Google Sheet.
 
+For slides, use the black-background exports: [workflow-diagram.png](diagrams/workflow-diagram.png) and [booking-status.png](diagrams/booking-status.png). There are SVG versions in `diagrams/` too, which stay sharp at any size.
+
 ```mermaid
 flowchart TD
   DB[("Supabase: bookings")]
